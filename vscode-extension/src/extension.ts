@@ -106,8 +106,15 @@ export function activate(context: vscode.ExtensionContext) {
   }
 
   context.subscriptions.push(
-    // The first time, a workspace folder that is itself a spec project opens straight away.
-    vscode.commands.registerCommand('designStudio.open', () => open(tabs.size ? undefined : workspaceProject())),
+    // The first time, a workspace folder that is itself a spec project opens straight away. Later, a tab still on the
+    // start screen comes to the front; when every tab has a project, a new tab opens on the start screen, so a second
+    // project can be picked from there.
+    vscode.commands.registerCommand('designStudio.open', () => {
+      if (!tabs.size) return open(workspaceProject());
+      const start = [...tabs.values()].find((t) => !t.root);
+      if (start) { start.panel.reveal(); return start; }
+      return open(undefined, true);
+    }),
     vscode.commands.registerCommand('designStudio.academy', () => open({ academy: true })),
     vscode.commands.registerCommand('designStudio.dashboard', () => open({ dashboard: true })),
     // The activity bar's Design Studio panel: no items of its own, so VS Code shows its welcome buttons (package.json).

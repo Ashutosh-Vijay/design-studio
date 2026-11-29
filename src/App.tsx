@@ -47,11 +47,15 @@ type Recent = { root: string; name: string; opened: number };
 type SyncHooks = { saveAll: () => Promise<void>; notice: (t: string, err: boolean) => void; reload: () => Promise<void>; publish: () => void };
 
 
+// One entry per folder, the newest kept: the same folder can arrive as C:/x and c:\x (VS Code's folder picker
+// gives a lower-case drive and backslashes), and Windows paths ignore case.
+const sameFolder = (r: Recent) => { const p = r.root.replace(/\\/g, '/').replace(/\/+$/, ''); return /^[a-z]:\//i.test(p) ? p.toLowerCase() : p; };
+const oncePerFolder = (list: Recent[]) => list.filter((r, i) => list.findIndex((x) => sameFolder(x) === sameFolder(r)) === i);
 function readRecent(): Recent[] {
-  try { return JSON.parse(localStorage.getItem('ads.recent') || '[]'); } catch { return []; }
+  try { return oncePerFolder(JSON.parse(localStorage.getItem('ads.recent') || '[]')); } catch { return []; }
 }
 function writeRecent(list: Recent[]) {
-  try { localStorage.setItem('ads.recent', JSON.stringify(list.slice(0, 12))); } catch { /* ignore */ }
+  try { localStorage.setItem('ads.recent', JSON.stringify(oncePerFolder(list).slice(0, 12))); } catch { /* ignore */ }
 }
 function ago(t: number) {
   const m = Math.round((Date.now() - t) / 60000);
@@ -195,7 +199,7 @@ export default function App() {
     try {
       const p = await invoke<Project>('open_project', { root: dir });
       setProject(p); setDirtyCount(0);
-      const list = [{ root: p.root, name: p.name, opened: Date.now() }, ...readRecent().filter((r) => r.root !== p.root)];
+      const list = oncePerFolder([{ root: p.root, name: p.name, opened: Date.now() }, ...readRecent()]);
       writeRecent(list); setRecent(list);
     } catch (e) {
       // A recent project that was moved or deleted leaves the list, and says so by name.

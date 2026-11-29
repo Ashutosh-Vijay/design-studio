@@ -103,7 +103,7 @@
     "viewsWelcome": [
       {
         "view": "designStudio.start",
-        "contents": "Design and edit MuleSoft Anypoint API specs: RAML, OpenAPI and AsyncAPI, checked by AMF as you type.\n[Open Design Studio](command:designStudio.open)\nPick a spec project folder, or right-click any folder or .raml file in the Explorer. Each project opens in its own tab.\n[Open a folder in Design Studio](command:designStudio.openFolder)\nYour organization's APIs, versions, governance and deployments, after you sign in to Anypoint.\n[Dashboard](command:designStudio.dashboard)\nNew to API design? Short lessons, from HTTP to the MuleSoft certifications.\n[API Design Academy](command:designStudio.academy)"
+        "contents": "Design and edit MuleSoft Anypoint API specs: RAML, OpenAPI and AsyncAPI, checked by AMF as you type. With a project already open, this opens another tab.\n[Open Design Studio](command:designStudio.open)\nPick a spec project folder, or right-click any folder or .raml file in the Explorer. Each project opens in its own tab.\n[Open a folder in Design Studio](command:designStudio.openFolder)\nYour organization's APIs, versions, governance and deployments, after you sign in to Anypoint.\n[Dashboard](command:designStudio.dashboard)\nNew to API design? Short lessons, from HTTP to the MuleSoft certifications.\n[API Design Academy](command:designStudio.academy)"
       }
     ],
     "menus": {
