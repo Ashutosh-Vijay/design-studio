@@ -1,5 +1,22 @@
 [
   {
+    "version": "0.1.3",
+    "date": "November 2026",
+    "headline": "Several projects at once in VS Code",
+    "highlights": [
+      {
+        "title": "One tab per project",
+        "tag": "NEW",
+        "only": "vscode",
+        "desc": "Click Open Design Studio again while your tabs have projects, and a new tab opens on the start screen so you can pick another one. Open a folder in Design Studio now asks which folder instead of always reopening the workspace's own, which made Back to all projects seem stuck, and each project gets its own tab."
+      },
+      {
+        "title": "Fixes",
+        "desc": "Recent projects no longer lists the same folder twice."
+      }
+    ]
+  },
+  {
     "version": "0.1.2",
     "date": "November 2026",
     "headline": "Publish without Design Center, and a safer Publish",

@@ -4,6 +4,8 @@ New work collects under Unreleased and moves into a version when it ships. The s
 
 ## Unreleased
 
+## 0.1.3 (November 2026): several projects at once
+
 - **Open a folder in Design Studio** (the side panel's button) now asks which folder instead of always opening the workspace's own, and each project opens in its own tab, so several projects can be open side by side.
 - **Open Design Studio** opens another tab when your Design Studio tabs already have projects, so you can pick a second project from the start screen.
 - Fixed: Recent projects could list the same folder twice.
