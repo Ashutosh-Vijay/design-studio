@@ -4,6 +4,8 @@ New work collects under Unreleased and moves into a version when it ships. The s
 
 ## Unreleased
 
+- **Open a folder in Design Studio** (the side panel's button) now asks which folder instead of always opening the workspace's own, and each project opens in its own tab, so several projects can be open side by side.
+
 ## 0.1.2 (November 2026): publish without Design Center, and a safer Publish
 
 - **Publish without Design Center**: a project that isn't in Design Center (a folder, a Git checkout, or any project in the United Kingdom, India and Australia clouds) now publishes straight to Exchange. Exchange checks the spec and builds its RAML and OAS versions as usual, and exchange.json records what was published. Linked projects still publish through Design Center.

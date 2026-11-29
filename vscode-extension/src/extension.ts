@@ -115,10 +115,16 @@ export function activate(context: vscode.ExtensionContext) {
     // VS Code also acts on every key pressed in a webview. While Design Studio's tab is active, its own shortcuts
     // (Ctrl W closes a file tab there, Ctrl K is its palette, Ctrl Z its undo) are bound here to nothing, so they're left to it.
     vscode.commands.registerCommand('designStudio.inApp', () => {}),
-    // From the Explorer: a folder opens as the project; a .raml file opens its folder.
-    vscode.commands.registerCommand('designStudio.openFolder', (uri?: vscode.Uri) => {
-      const u = uri ?? vscode.window.activeTextEditor?.document.uri ?? vscode.workspace.workspaceFolders?.[0]?.uri;
-      if (!u) return open();
+    // From the Explorer: a folder opens as the project; a .raml file opens its folder. From the side panel's button
+    // (no folder given): ask which folder, starting in the workspace. A project another tab has comes to the front;
+    // a new one gets its own tab unless a tab is still on the start screen.
+    vscode.commands.registerCommand('designStudio.openFolder', async (uri?: vscode.Uri) => {
+      let u = uri;
+      if (!u) {
+        const r = await vscode.window.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, title: 'Open a spec project folder', openLabel: 'Open in Design Studio', defaultUri: vscode.workspace.workspaceFolders?.[0]?.uri });
+        if (!r?.length) return;
+        u = r[0];
+      }
       const p = u.fsPath, isDir = fs.existsSync(p) && fs.statSync(p).isDirectory();
       open({ root: isDir ? p : path.dirname(p) });
     }),
