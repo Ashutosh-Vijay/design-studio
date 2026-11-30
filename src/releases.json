@@ -1,5 +1,26 @@
 [
   {
+    "version": "0.1.4",
+    "date": "December 2026",
+    "headline": "The Upgrade check: are your Mule apps ready for a new runtime?",
+    "highlights": [
+      {
+        "title": "Upgrade check",
+        "tag": "NEW",
+        "desc": "In the Dashboard: scan a folder of Mule apps for every pom.xml at any depth (it asks first and stops the moment you cancel), add pom files, or search a connector by name. Each connector and module shows whether your version runs on the target runtime and its Java (Mule 4.9 runs on Java 17 only), and the lowest and newest versions that do, by connector or by app."
+      },
+      {
+        "title": "Parents, BOMs and your own plugins",
+        "tag": "NEW",
+        "desc": "Parents and BOMs fill in inherited versions, from among your poms or from your organization's Exchange, and duplicates are settled the way Maven settles them. Your organization's own plugins are checked too, snapshots included; when none of its versions runs on the target, it says to rebuild and publish one."
+      },
+      {
+        "title": "For AI agents",
+        "desc": "A new tool, upgrade_check, runs the same check on a folder or a single connector."
+      }
+    ]
+  },
+  {
     "version": "0.1.3",
     "date": "November 2026",
     "headline": "Several projects at once in VS Code",
