@@ -437,6 +437,8 @@ function Upgrade({ onNote }: { onNote: (t: string) => void }) {
   useEffect(() => { kept = { poms, target, scanned }; }, [poms, target, scanned]);
 
   const apps = useMemo(() => D.resolveApps(poms), [poms]);
+  // An app found in two folders (a copy, an old checkout) gets its folder after its name, so the rows can be told apart.
+  const appName = (a: D.AppPoms) => apps.filter((x) => x.pom.name === a.pom.name).length > 1 ? `${a.pom.name} (${a.pom.path.split(/[\\/]/).slice(-3, -1).join('/')})` : a.pom.name;
   const keys = useMemo(() => [...new Set(apps.flatMap((a) => a.uses.map((u) => `${u.groupId}:${u.artifactId}`)))].sort(), [apps]);
   // Each connector's versions, six at a time; MUnit and other things Exchange doesn't have are marked, not asked for.
   useEffect(() => {
@@ -525,7 +527,7 @@ function Upgrade({ onNote }: { onNote: (t: string) => void }) {
   const changes = byConnector.reduce((n, c) => n + c.change, 0);
   const table = () => {
     const lines = [['App', 'Connector or module', 'Group', 'In use', `Works on ${target}`, 'Why', 'Lowest that works', 'Newest that works'].join('\t')];
-    for (const a of apps) for (const u of a.uses) { const k = `${u.groupId}:${u.artifactId}`, s = status(k, u.version); lines.push([a.pom.name, nameOf(k), u.groupId, u.version || '?', s.text, s.why || u.note, s.v?.lowest ?? '', s.v?.newest ?? ''].join('\t')); }
+    for (const a of apps) for (const u of a.uses) { const k = `${u.groupId}:${u.artifactId}`, s = status(k, u.version); lines.push([appName(a), nameOf(k), u.groupId, u.version || '?', s.text, s.why || u.note, s.v?.lowest ?? '', s.v?.newest ?? ''].join('\t')); }
     return lines.join('\n');
   };
   const tone = (t: 'ok' | 'err' | 'warn' | 'faint') => (t === 'ok' ? 'text-ok' : t === 'err' ? 'text-err' : t === 'warn' ? 'text-warn' : 'text-content-faint');
@@ -601,7 +603,7 @@ function Upgrade({ onNote }: { onNote: (t: string) => void }) {
                     </tr>
                     {open === c.k && c.uses.map(({ app, u }) => { const s = status(c.k, u.version); return (
                       <tr key={c.k + app.pom.path} className="bg-surface">
-                        <td className={`${td} pl-8 text-content-secondary truncate max-w-[300px]`} title={app.pom.path}>{app.pom.name}</td>
+                        <td className={`${td} pl-8 text-content-secondary truncate max-w-[300px]`} title={app.pom.path}>{appName(app)}</td>
                         <td className={`${td} font-mono text-[12px]`}>{u.version || '?'}</td>
                         <td className={`${td} text-content-faint`}>{app.runtime && `Mule ${app.runtime}`}</td>
                         <td className={`${td}`} colSpan={3}><span className={tone(s.tone)}>{s.text}</span>{(s.why || u.note) && <span className="text-content-faint">: {s.why || u.note}</span>}</td>
@@ -611,7 +613,7 @@ function Upgrade({ onNote }: { onNote: (t: string) => void }) {
                   <thead><tr>{['App', 'Now on', 'Connectors and modules', `On Mule ${target}`].map((h) => <th key={h} className={th}>{h}</th>)}</tr></thead>
                   <tbody>{apps.map((a) => { const st = a.uses.map((u) => status(`${u.groupId}:${u.artifactId}`, u.version)); const n = st.filter((s) => s.tone === 'err').length; return (<Fragment key={a.pom.path}>
                     <tr key={a.pom.path} onClick={() => setOpen(open === a.pom.path ? null : a.pom.path)} className={`cursor-pointer ${open === a.pom.path ? 'bg-accent-dim' : 'hover:bg-[var(--hover-overlay)]'}`}>
-                      <td className={`${td} max-w-[320px]`}><span className="block truncate font-medium" title={a.pom.path}>{a.pom.name}</span></td>
+                      <td className={`${td} max-w-[320px]`}><span className="block truncate font-medium" title={a.pom.path}>{appName(a)}</span></td>
                       <td className={`${td} text-content-muted whitespace-nowrap`}>{a.runtime ? `Mule ${a.runtime}` : <span className="text-content-ghost">not set</span>}{a.pom.packaging === 'mule-domain' && <span className="ml-2 text-[10.5px] px-1.5 py-px rounded border border-line text-content-muted">Domain</span>}</td>
                       <td className={`${td} text-content-muted`}>{a.uses.length}</td>
                       <td className={`${td}`}>{n ? <span className="text-err">{n} to change</span> : st.some((s) => s.tone === 'warn') ? <span className="text-warn">Some unknown</span> : <span className="text-ok">All work</span>}</td>

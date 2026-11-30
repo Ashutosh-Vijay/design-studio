@@ -668,7 +668,11 @@ export type AppPoms = { pom: Pom; runtime: string; uses: Use[]; notes: string[] 
 export function resolveApps(poms: Pom[]): AppPoms[] {
   const norm = (s: string) => s.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
   const dirOf = (s: string) => norm(s).replace(/\/[^/]*$/, '');
+  // Parents and BOMs are found by group, artifact and version, as Maven does: two copies of a parent at different
+  // versions (an old checkout beside the new) never stand in for each other. Without the version, the last one read.
+  const byGav = new Map(poms.map((p) => [`${p.groupId}:${p.artifactId}:${p.version}`, p]));
   const byGa = new Map(poms.map((p) => [`${p.groupId}:${p.artifactId}`, p]));
+  const find = (g: string, a: string, v: string) => (v ? byGav.get(`${g}:${a}:${v}`) : byGa.get(`${g}:${a}`)) ?? null;
   const byPath = new Map(poms.map((p) => [norm(p.path), p]));
   const parentOf = (p: Pom) => {
     if (!p.parent) return null;
@@ -677,7 +681,8 @@ export function resolveApps(poms: Pom[]): AppPoms[] {
     for (const x of parts) { if (x === '..') out.pop(); else if (x && x !== '.') out.push(x); }
     const file = (dirOf(p.path).startsWith('/') ? '/' : '') + out.join('/');
     const at = byPath.get(norm(/\.xml$/i.test(file) ? file : `${file}/pom.xml`));
-    const found = at && at.artifactId === p.parent.artifactId ? at : byGa.get(`${p.parent.groupId}:${p.parent.artifactId}`) ?? null;
+    // Maven uses the pom at relativePath only when it is the parent asked for, version included.
+    const found = at && at.groupId === p.parent.groupId && at.artifactId === p.parent.artifactId && (!p.parent.version || at.version === p.parent.version) ? at : find(p.parent.groupId, p.parent.artifactId, p.parent.version);
     return found === p ? null : found;
   };
   const chain = (p: Pom) => { const c: Pom[] = []; for (let x: Pom | null = p; x && !c.includes(x) && c.length < 20; x = parentOf(x)) c.unshift(x); return c; };
@@ -688,24 +693,36 @@ export function resolveApps(poms: Pom[]): AppPoms[] {
     return all;
   };
   const fill = (s: string, props: Record<string, string>) => { let v = s; for (let i = 0; i < 10 && /\$\{/.test(v); i++) v = v.replace(/\$\{([^}]+)\}/g, (m, k) => props[k] ?? m); return v; };
-  // Managed versions: each pom in the chain, then each BOM it imports (scope import, type pom), itself resolved.
+  // Managed versions, in Maven's order of precedence (checked with Maven 3.9.16, 2026-12-01): what the app and its
+  // parents declare themselves comes first, the app over its parents; then BOMs (scope import, type pom) fill only
+  // what's still missing, the first one imported winning over later ones. Each BOM is read with its own properties.
   const managedOf = (p: Pom, seen = new Set<Pom>()): Map<string, string> => {
     const out = new Map<string, string>();
     if (seen.has(p)) return out; seen.add(p);
-    for (const x of chain(p)) {
-      const props = propsOf(x);
-      for (const d of x.managed) {
-        if (d.scope === 'import' && d.type === 'pom') { const bom = byGa.get(`${fill(d.groupId, props)}:${fill(d.artifactId, props)}`); if (bom) for (const [k, v] of managedOf(bom, seen)) out.set(k, v); }
-        else if (d.version) out.set(`${fill(d.groupId, props)}:${fill(d.artifactId, props)}`, fill(d.version, props));
-      }
+    const props = propsOf(p), boms: Pom[] = [];
+    for (const x of [...chain(p)].reverse()) for (const d of x.managed) {
+      if (d.scope === 'import' && d.type === 'pom') { const bom = find(fill(d.groupId, props), fill(d.artifactId, props), fill(d.version, props)); if (bom) boms.push(bom); }
+      else if (d.version) { const k = `${fill(d.groupId, props)}:${fill(d.artifactId, props)}`; if (!out.has(k)) out.set(k, fill(d.version, props)); }
     }
+    for (const bom of boms) for (const [k, v] of managedOf(bom, seen)) if (!out.has(k)) out.set(k, v);
     return out;
   };
   const apps = poms.filter((p) => /^mule-(application|domain)$/.test(p.packaging) || (p.packaging !== 'pom' && p.deps.some((d) => d.classifier === 'mule-plugin')));
+  // The same app in more than one folder (a copy, an old checkout): each is checked on its own, and it's said.
+  const copies = new Map<string, string[]>();
+  for (const p of apps) { const k = `${p.groupId}:${p.artifactId}`; copies.set(k, [...(copies.get(k) ?? []), p.path]); }
   return apps.map((pom) => {
     const props = propsOf(pom), managed = managedOf(pom), notes: string[] = [];
+    const twins = copies.get(`${pom.groupId}:${pom.artifactId}`) ?? [];
+    if (twins.length > 1) notes.push(`${pom.name} is in ${twins.length} folders (${twins.map((t) => t.replace(/[\\/]pom\.xml$/i, '')).join(', ')}); each is checked on its own.`);
     if (pom.parent && !parentOf(pom)) notes.push(`Its parent ${pom.parent.groupId}:${pom.parent.artifactId} ${pom.parent.version} isn't among these poms, so what it sets isn't known.`);
     const uses = new Map<string, Use>();
+    // Declared twice in one pom: Maven warns and uses the last one (checked with Maven 3.9.16), so this does too, and says so.
+    for (const x of chain(pom)) {
+      const seenHere = new Map<string, string[]>();
+      for (const d of x.deps) if (d.classifier === 'mule-plugin') { const k = `${fill(d.groupId, props)}:${fill(d.artifactId, props)}`; seenHere.set(k, [...(seenHere.get(k) ?? []), d.version ? fill(d.version, props) : '(managed)']); }
+      for (const [k, vs] of seenHere) if (vs.length > 1) notes.push(`${x === pom ? pom.name : `Its parent ${x.artifactId}`} declares ${k.split(':')[1]} ${vs.length} times (${vs.join(', ')}); Maven uses the last, ${vs[vs.length - 1]}.`);
+    }
     for (const x of chain(pom)) for (const d of x.deps) {
       if (d.classifier !== 'mule-plugin') continue;
       const g = fill(d.groupId, props), a = fill(d.artifactId, props), k = `${g}:${a}`;
