@@ -449,7 +449,8 @@ function Upgrade({ onNote }: { onNote: (t: string) => void }) {
     const next = async (): Promise<void> => {
       const k = todo[i++]; if (!k) return;
       const [g, a] = k.split(':');
-      try { const c = await D.connectorVersions(g, a); setFound((f) => ({ ...f, [k]: c })); } catch (e) { setFound((f) => ({ ...f, [k]: { error: String(e).replace(/^Error: /, '') } })); }
+      const hints = [...new Set(apps.flatMap((x) => x.uses.filter((u) => `${u.groupId}:${u.artifactId}` === k).map((u) => u.version)))];
+      try { const c = await D.connectorVersions(g, a, hints); setFound((f) => ({ ...f, [k]: c })); } catch (e) { setFound((f) => ({ ...f, [k]: { error: String(e).replace(/^Error: /, '') } })); }
       return next();
     };
     Promise.all(Array.from({ length: 6 }, next));
@@ -522,7 +523,7 @@ function Upgrade({ onNote }: { onNote: (t: string) => void }) {
     const v = D.verdict(c, version, target);
     if (!version) return { tone: 'warn' as const, text: 'Version unknown', why: '', v };
     if (v.fine === null) return { tone: 'warn' as const, text: 'Version not in Exchange', why: `Exchange has no ${version} of it`, v };
-    return v.fine ? { tone: 'ok' as const, text: 'Works', why: '', v } : { tone: 'err' as const, text: 'Change', why: v.why, v };
+    return v.fine ? { tone: 'ok' as const, text: 'Works', why: '', v } : { tone: 'err' as const, text: 'Change', why: v.newest ? v.why : `${v.why}, and no version in Exchange does: rebuild it for Java 17 and publish a new version`, v };
   };
   const nameOf = (k: string) => { const c = row(k); return c && c !== 'loading' && !('error' in c) ? c.name : k.split(':')[1]; };
   const byConnector = keys.map((k) => {
@@ -551,7 +552,7 @@ function Upgrade({ onNote }: { onNote: (t: string) => void }) {
         <span className="w-px h-5 bg-line mx-1" />
         <button className={btn} disabled={!!scan} onClick={addFiles}>Add pom files…</button>
         <button className={btn} disabled={!!scan} onClick={scanFolder} title="Every pom.xml in a folder and the folders inside it">Scan a folder…</button>
-        {poms.length > 0 && <button className={btn} disabled={!!scan} onClick={() => { setPoms([]); setScanned(''); setOpen(null); }}>Clear</button>}
+        {poms.length > 0 && <button className={btn} disabled={!!scan} onClick={() => { setPoms([]); setScanned(''); setOpen(null); setFound({}); D.forgetConnectors(); }}>Clear</button>}
         <label className="ml-auto flex items-center gap-1.5 h-7 w-[260px] px-2 rounded-md bg-surface-2 border border-line text-content-faint focus-within:border-accent-border">
           <Icons.Search size={12} />
           <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search a connector or module" aria-label="Search a connector or module" spellCheck={false} className="flex-1 min-w-0 bg-transparent outline-none text-[12px] text-content" />

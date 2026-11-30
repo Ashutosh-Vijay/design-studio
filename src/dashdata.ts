@@ -771,7 +771,7 @@ export type ConnVersion = { version: string; minMule: string; java: number[] };
 // organization's own plugin usually doesn't, and then nothing can be said about it from Exchange).
 export type Connector = { groupId: string; assetId: string; name: string; versions: ConnVersion[]; recorded: boolean };
 const connectors = new Map<string, Promise<Connector | null>>();
-export function connectorVersions(groupId: string, assetId: string): Promise<Connector | null> {
+function listedVersions(groupId: string, assetId: string): Promise<Connector | null> {
   const k = `${groupId}:${assetId}`;
   if (!connectors.has(k)) connectors.set(k, (async () => {
     type G = { groupId: string; assetId: string; name: string; version: string; attributes?: { key: string | null; value: string }[] };
@@ -798,6 +798,28 @@ export function connectorVersions(groupId: string, assetId: string): Promise<Con
     return { groupId, assetId, name: all[0].name || assetId, versions, recorded: versions.some((v) => v.minMule || v.java.length) };
   })());
   return connectors.get(k)!;
+}
+// Exchange's search (and a read without a version) leaves out snapshots, so a version in use that isn't listed is
+// read on its own, pinned (proven 2026-12-01: an organization's 1.0.0-SNAPSHOT plugin, absent from every search,
+// answered a pinned read with its min-mule-version and Java support). hints: the versions in use.
+const pinned = new Map<string, Promise<(ConnVersion & { name: string }) | null>>();
+// Clear in the Upgrade check: answers are read again, as after signing in to another organization.
+export const forgetConnectors = () => { connectors.clear(); pinned.clear(); };
+export async function connectorVersions(groupId: string, assetId: string, hints: string[] = []): Promise<Connector | null> {
+  const base = await listedVersions(groupId, assetId);
+  const extra: (ConnVersion & { name: string })[] = [];
+  for (const h of hints.filter((h) => h && !base?.versions.some((v) => v.version === h))) {
+    const k = `${groupId}:${assetId}:${h}`;
+    if (!pinned.has(k)) pinned.set(k, get(`/exchange/api/v2/assets/${groupId}/${assetId}/${h}`).then((x) => {
+      if (x.status !== 200) return null;
+      const at = (key: string) => (x.json?.attributes as { key: string | null; value: string }[] | undefined)?.find((a) => a.key === key)?.value;
+      return { version: h, name: x.json?.name || assetId, minMule: at('min-mule-version') ?? '', java: [8, 11, 17, 21].filter((j) => at(`is-java-${j}-supported`) === 'true') };
+    }, () => null));
+    const one = await pinned.get(k)!; if (one) extra.push(one);
+  }
+  if (!extra.length) return base;
+  const versions = [...(base?.versions ?? []), ...extra.map(({ name: _, ...v }) => v)].sort((a, b) => cmpVersion(b.version, a.version));
+  return { groupId, assetId, name: base?.name ?? extra[0].name, versions, recorded: versions.some((v) => v.minMule || v.java.length) };
 }
 // Old versions carry no Java attributes: they predate the Java 17 work and were made for Java 8 and 11.
 const javaOfVersion = (v: ConnVersion) => (v.java.length ? v.java : [8, 11]);

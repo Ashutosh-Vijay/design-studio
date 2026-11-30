@@ -266,7 +266,7 @@ export const TOOLS: Tool[] = [
       const keys = [...new Set(apps.flatMap((x) => x.uses.map((u) => `${u.groupId}:${u.artifactId}`)))];
       const got = new Map<string, D.Connector | null | string>();
       let i = 0;
-      const next = async (): Promise<void> => { const k = keys[i++]; if (!k) return; const [g, id] = k.split(':'); if (D.NOT_IN_EXCHANGE[g]) got.set(k, D.NOT_IN_EXCHANGE[g]); else try { got.set(k, await D.connectorVersions(g, id)); } catch (e) { got.set(k, String(e)); } return next(); };
+      const next = async (): Promise<void> => { const k = keys[i++]; if (!k) return; const [g, id] = k.split(':'); if (D.NOT_IN_EXCHANGE[g]) got.set(k, D.NOT_IN_EXCHANGE[g]); else try { got.set(k, await D.connectorVersions(g, id, [...new Set(apps.flatMap((x) => x.uses.filter((u) => `${u.groupId}:${u.artifactId}` === k).map((u) => u.version)))])); } catch (e) { got.set(k, String(e)); } return next(); };
       await Promise.all(Array.from({ length: 6 }, next));
       let change = 0;
       const out = apps.map((x) => ({ app: x.pom.name, pom: x.pom.path, runtime: x.runtime || null, notes: x.notes,
@@ -276,7 +276,7 @@ export const TOOLS: Tool[] = [
           if (!c.recorded) return { name: c.name, groupId: u.groupId, artifactId: u.artifactId, version: u.version || null, status: 'check it yourself', note: `Exchange records no runtime or Java for it (usually an organization's own plugin): rebuild it for Java 17 and test it on Mule ${target}.` };
           const v = D.verdict(c, u.version, target);
           if (v.fine === false) change++;
-          return { name: c.name, groupId: u.groupId, artifactId: u.artifactId, version: u.version || null, worksOnTarget: v.fine, why: v.why || u.note || undefined, lowestThatWorks: v.lowest || null, newestThatWorks: v.newest || null };
+          return { name: c.name, groupId: u.groupId, artifactId: u.artifactId, version: u.version || null, worksOnTarget: v.fine, why: (v.fine === false && !v.newest ? `${v.why}; no version in Exchange works: rebuild it for Java 17 and publish a new version` : v.why) || u.note || undefined, lowestThatWorks: v.lowest || null, newestThatWorks: v.newest || null };
         }) }));
       return { target, java: D.javaOf(target), apps: out.length, poms: files.length, parentsAndBomsFromExchange: fromExchange.map((p) => p.path.replace(/^exchange:/, '')), usesToChange: change, results: out };
     } },
