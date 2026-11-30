@@ -4,7 +4,7 @@ New work collects under Unreleased and moves into a version when it ships. The s
 
 ## Unreleased
 
-- **Upgrade check** (Dashboard): moving Mule apps to a new runtime, like 4.4 to 4.9? Scan a folder for every pom.xml at any depth (it asks first and stops the moment you cancel), add pom files, or search a connector by name. Parents and BOMs among them fill in inherited versions. Each connector and module shows whether your version runs on the target runtime and its Java (Mule 4.9 runs on Java 17 only), and the lowest and newest versions that do. Also an AI tool, upgrade_check.
+- **Upgrade check** (Dashboard): moving Mule apps to a new runtime, like 4.4 to 4.9? Scan a folder for every pom.xml at any depth (it asks first and stops the moment you cancel), add pom files, or search a connector by name. Parents and BOMs fill in inherited versions, from among your poms or, when they aren't there, from your organization's Exchange, as a build gets them; duplicates are settled the way Maven settles them. Your organization's own plugins are listed with what to check, since Exchange records no runtime for them. Each connector and module shows whether your version runs on the target runtime and its Java (Mule 4.9 runs on Java 17 only), and the lowest and newest versions that do. Also an AI tool, upgrade_check.
 ## 0.1.3 (November 2026): several projects at once
 
 - **Open a folder in Design Studio** (the side panel's button) now asks which folder instead of always opening the workspace's own, and each project opens in its own tab, so several projects can be open side by side.

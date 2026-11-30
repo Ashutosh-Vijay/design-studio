@@ -260,7 +260,9 @@ export const TOOLS: Tool[] = [
         files.push({ path: p, text: await invoke<string>('read_text_file', { root: s.slice(0, cut) || '/', path: s.slice(cut + 1) }) });
       }
       if (!files.length) throw new Error('Give a folder, pom_paths or a connector.');
-      const apps = D.resolveApps(files.map((f) => D.readPom(f.path, f.text)).filter((p): p is D.Pom => !!p));
+      const local = files.map((f) => D.readPom(f.path, f.text)).filter((p): p is D.Pom => !!p);
+      const fromExchange = await D.fetchMissing(local); // parents and BOMs not among them, as a build gets them
+      const apps = D.resolveApps([...local, ...fromExchange]);
       const keys = [...new Set(apps.flatMap((x) => x.uses.map((u) => `${u.groupId}:${u.artifactId}`)))];
       const got = new Map<string, D.Connector | null | string>();
       let i = 0;
@@ -271,11 +273,12 @@ export const TOOLS: Tool[] = [
         uses: x.uses.map((u) => {
           const c = got.get(`${u.groupId}:${u.artifactId}`);
           if (!c || typeof c === 'string') return { groupId: u.groupId, artifactId: u.artifactId, version: u.version || null, status: c ? 'not checked' : 'not found in Exchange', note: typeof c === 'string' ? c : u.note };
+          if (!c.recorded) return { name: c.name, groupId: u.groupId, artifactId: u.artifactId, version: u.version || null, status: 'check it yourself', note: `Exchange records no runtime or Java for it (usually an organization's own plugin): rebuild it for Java 17 and test it on Mule ${target}.` };
           const v = D.verdict(c, u.version, target);
           if (v.fine === false) change++;
           return { name: c.name, groupId: u.groupId, artifactId: u.artifactId, version: u.version || null, worksOnTarget: v.fine, why: v.why || u.note || undefined, lowestThatWorks: v.lowest || null, newestThatWorks: v.newest || null };
         }) }));
-      return { target, java: D.javaOf(target), apps: out.length, poms: files.length, usesToChange: change, results: out };
+      return { target, java: D.javaOf(target), apps: out.length, poms: files.length, parentsAndBomsFromExchange: fromExchange.map((p) => p.path.replace(/^exchange:/, '')), usesToChange: change, results: out };
     } },
   { name: 'conformance_report', readOnly: true, description: "One governed API's API Governance report: each ruleset passed or failed, and each failing rule with its message and the place in the spec. Take the urn from org_dashboard.",
     props: { urn: str('The API\'s urn from org_dashboard') }, required: ['urn'],

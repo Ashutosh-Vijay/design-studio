@@ -661,6 +661,33 @@ export function readPom(path: string, text: string): Pom | null {
   };
 }
 
+// Parents and BOMs the poms name but don't include, from the signed-in organization's Exchange, where the build
+// gets them too: each Exchange asset carries its pom (a signed download link, proven 2026-12-01). Then theirs, a
+// few levels up. Fetched poms get the path exchange:group/artifact/version. What can't be fetched stays missing and
+// resolveApps says so.
+export async function fetchMissing(poms: Pom[], step: (t: string) => void = () => {}): Promise<Pom[]> {
+  const out: Pom[] = [], tried = new Set<string>();
+  const have = (g: string, a: string, v: string) => [...poms, ...out].some((p) => p.groupId === g && p.artifactId === a && p.version === v);
+  for (let round = 0; round < 6; round++) {
+    const want: { g: string; a: string; v: string }[] = [];
+    for (const p of [...poms, ...out]) {
+      const fill = (s: string) => s.replace(/\$\{([^}]+)\}/g, (m, k) => p.props[k] ?? (k === 'project.version' ? p.version : m));
+      const refs = [...(p.parent ? [{ g: p.parent.groupId, a: p.parent.artifactId, v: p.parent.version }] : []),
+        ...p.managed.filter((d) => d.scope === 'import' && d.type === 'pom').map((d) => ({ g: fill(d.groupId), a: fill(d.artifactId), v: fill(d.version) }))];
+      for (const r of refs) { const k = `${r.g}:${r.a}:${r.v}`; if (r.v && !/\$\{/.test(k) && !have(r.g, r.a, r.v) && !tried.has(k)) { tried.add(k); want.push(r); } }
+    }
+    if (!want.length) break;
+    for (const r of want) {
+      step(`Reading ${r.a} ${r.v} from Exchange…`);
+      const x = await get(`/exchange/api/v2/assets/${r.g}/${r.a}/${r.v}`);
+      const link = x.status === 200 ? (x.json?.files as { packaging?: string; externalLink?: string }[] | undefined)?.find((f) => f.packaging === 'pom')?.externalLink : undefined;
+      if (!link) continue;
+      try { const p = readPom(`exchange:${r.g}/${r.a}/${r.v}`, await invoke<string>('fetch_url', { url: link })); if (p) out.push(p); } catch { /* left missing */ }
+    }
+  }
+  return out;
+}
+
 // What each app uses, with parents and BOMs from the same set filled in: inherited properties, dependencies and
 // managed versions, ${...} resolved. A version that can't be found says where it was looked for, never a guess.
 export type Use = { groupId: string; artifactId: string; version: string; note: string };
@@ -715,7 +742,9 @@ export function resolveApps(poms: Pom[]): AppPoms[] {
     const props = propsOf(pom), managed = managedOf(pom), notes: string[] = [];
     const twins = copies.get(`${pom.groupId}:${pom.artifactId}`) ?? [];
     if (twins.length > 1) notes.push(`${pom.name} is in ${twins.length} folders (${twins.map((t) => t.replace(/[\\/]pom\.xml$/i, '')).join(', ')}); each is checked on its own.`);
-    if (pom.parent && !parentOf(pom)) notes.push(`Its parent ${pom.parent.groupId}:${pom.parent.artifactId} ${pom.parent.version} isn't among these poms, so what it sets isn't known.`);
+    // The first pom up the chain that couldn't be found, the app's own parent or one further up.
+    const top = chain(pom)[0];
+    if (top.parent && !parentOf(top)) notes.push(`${pom.name}'s ${top === pom ? 'parent' : `parent chain needs ${top.artifactId}'s parent,`} ${top.parent.artifactId} ${top.parent.version}, which isn't among these poms or in Exchange, so the versions it sets aren't known.`);
     const uses = new Map<string, Use>();
     // Declared twice in one pom: Maven warns and uses the last one (checked with Maven 3.9.16), so this does too, and says so.
     for (const x of chain(pom)) {
@@ -738,7 +767,9 @@ export function resolveApps(poms: Pom[]): AppPoms[] {
 // Every version of one connector or module with what it needs, newest first. The Graph API's search, paged and kept
 // to the exact asset (proven: all 178 Salesforce versions in about 7 s). Read once per app session.
 export type ConnVersion = { version: string; minMule: string; java: number[] };
-export type Connector = { groupId: string; assetId: string; name: string; versions: ConnVersion[] };
+// recorded: Exchange has min-mule-version or Java support for it (MuleSoft's and partners' connectors do; an
+// organization's own plugin usually doesn't, and then nothing can be said about it from Exchange).
+export type Connector = { groupId: string; assetId: string; name: string; versions: ConnVersion[]; recorded: boolean };
 const connectors = new Map<string, Promise<Connector | null>>();
 export function connectorVersions(groupId: string, assetId: string): Promise<Connector | null> {
   const k = `${groupId}:${assetId}`;
@@ -746,10 +777,11 @@ export function connectorVersions(groupId: string, assetId: string): Promise<Con
     type G = { groupId: string; assetId: string; name: string; version: string; attributes?: { key: string | null; value: string }[] };
     // MuleSoft's own and partners' connectors from the US Exchange (every version; regional ones keep only recent
     // versions), then, if it isn't there, the signed-in organization's (a custom connector).
-    const read = async (ask: (q: string) => Promise<Reply>) => {
+    // The organization's own plugins (a shared flows library) aren't "extension" assets, so that filter is public-only.
+    const read = async (ask: (q: string) => Promise<Reply>, types: string) => {
       const all: G[] = [];
       for (let offset = 0; offset < 3000; offset += 250) {
-        const r = await ask(`{ assets(searchTerm: ${JSON.stringify(assetId)}, types: ["extension"], latestVersionsOnly: false, limit: 250, offset: ${offset}) { groupId assetId name version attributes { key value } } }`);
+        const r = await ask(`{ assets(searchTerm: ${JSON.stringify(assetId)}, ${types}latestVersionsOnly: false, limit: 250, offset: ${offset}) { groupId assetId name version attributes { key value } } }`);
         if (r.status >= 300 || !Array.isArray(r.json?.data?.assets)) throw new Error(`Exchange didn't answer for ${assetId} (${r.status}).`);
         all.push(...r.json.data.assets.filter((a: G) => a.groupId === groupId && a.assetId === assetId));
         if (r.json.data.assets.length < 250) break;
@@ -757,13 +789,13 @@ export function connectorVersions(groupId: string, assetId: string): Promise<Con
       return all;
     };
     let all: G[];
-    try { all = await read(publicGraph); if (!all.length) all = await read(graph).catch(() => []); }
+    try { all = await read(publicGraph, 'types: ["extension"], '); if (!all.length) all = await read(graph, '').catch(() => []); }
     catch (e) { connectors.delete(k); throw e; }
     if (!all.length) return null;
     const at = (a: G, key: string) => a.attributes?.find((x) => x.key === key)?.value;
     const versions = all.map((a) => ({ version: a.version, minMule: at(a, 'min-mule-version') ?? '', java: [8, 11, 17, 21].filter((j) => at(a, `is-java-${j}-supported`) === 'true') }))
       .filter((v, i, l) => l.findIndex((x) => x.version === v.version) === i).sort((a, b) => cmpVersion(b.version, a.version));
-    return { groupId, assetId, name: all[0].name || assetId, versions };
+    return { groupId, assetId, name: all[0].name || assetId, versions, recorded: versions.some((v) => v.minMule || v.java.length) };
   })());
   return connectors.get(k)!;
 }

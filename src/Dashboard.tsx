@@ -474,11 +474,17 @@ function Upgrade({ onNote }: { onNote: (t: string) => void }) {
     return () => { un.then((f) => f()); };
   }, []);
 
-  const add = (list: { path: string; text: string }[], from: string) => {
+  // Parents and BOMs the poms name but don't include come from Exchange, as in a build (fetchMissing).
+  const [fetching, setFetching] = useState('');
+  const add = async (list: { path: string; text: string }[], from: string) => {
     const read = list.map((x) => D.readPom(x.path, x.text)).filter((p): p is D.Pom => !!p);
-    setPoms((have) => [...have.filter((h) => !read.some((r) => r.path === h.path)), ...read]);
+    const all = [...poms.filter((h) => !read.some((r) => r.path === h.path)), ...read];
     const bad = list.length - read.length;
-    onNote(`${from}: ${read.length} ${read.length === 1 ? 'pom' : 'poms'} read${bad ? `, ${bad} that aren't Maven poms skipped` : ''}.`);
+    setPoms(all);
+    const said = `${from}: ${read.length} ${read.length === 1 ? 'pom' : 'poms'} read${bad ? `, ${bad} that aren't Maven poms skipped` : ''}`;
+    onNote(`${said}.`);
+    const more = await D.fetchMissing(all, setFetching).finally(() => setFetching(''));
+    if (more.length) { setPoms((have) => [...have, ...more.filter((m) => !have.some((h) => h.path === m.path))]); onNote(`${said}, and ${more.length} ${more.length === 1 ? 'parent or BOM' : 'parents and BOMs'} from Exchange.`); }
   };
   async function addFiles() {
     const r = devPick() ?? await openDialog({ multiple: true, title: 'Add pom.xml files', filters: [{ name: 'Maven pom', extensions: ['xml'] }] });
@@ -512,6 +518,7 @@ function Upgrade({ onNote }: { onNote: (t: string) => void }) {
     if (c === undefined || c === 'loading') return { tone: 'faint' as const, text: '…', why: '', v: null };
     if (c === null) return { tone: 'warn' as const, text: 'Not found in Exchange', why: 'Not in Exchange, or not visible to this account (a custom connector of another organization).', v: null };
     if ('error' in c) return { tone: 'warn' as const, text: "Couldn't read", why: c.error, v: null };
+    if (!c.recorded) return { tone: 'warn' as const, text: 'Check it yourself', why: `Exchange records no runtime or Java for ${c.name}, as for most organizations' own plugins: rebuild it for Java 17 and test it on Mule ${target}`, v: null };
     const v = D.verdict(c, version, target);
     if (!version) return { tone: 'warn' as const, text: 'Version unknown', why: '', v };
     if (v.fine === null) return { tone: 'warn' as const, text: 'Version not in Exchange', why: `Exchange has no ${version} of it`, v };
@@ -552,6 +559,7 @@ function Upgrade({ onNote }: { onNote: (t: string) => void }) {
         </label>
       </div>
 
+      {fetching && <div className="shrink-0 flex items-center gap-2 px-4 py-1.5 border-b border-line-subtle text-[12px] text-content-muted"><Spinner />{fetching}</div>}
       {scan && (
         <div className="shrink-0 flex items-center gap-3 px-4 py-2 border-b border-line-subtle bg-accent-dim text-[12px]">
           <Spinner />
@@ -581,7 +589,7 @@ function Upgrade({ onNote }: { onNote: (t: string) => void }) {
           ) : poms.length > 0 && (
             <>
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 px-4 py-2 border-b border-line-subtle text-[12px]">
-                <span className="text-content-secondary"><b className="text-content">{apps.length}</b> {apps.length === 1 ? 'app' : 'apps'} in {poms.length} {poms.length === 1 ? 'pom' : 'poms'}{scanned && <span className="text-content-faint"> from {scanned}</span>}, <b className="text-content">{keys.length}</b> connectors and modules</span>
+                <span className="text-content-secondary"><b className="text-content">{apps.length}</b> {apps.length === 1 ? 'app' : 'apps'} in {poms.length} {poms.length === 1 ? 'pom' : 'poms'}{poms.some((p) => p.path.startsWith('exchange:')) && <span className="text-content-faint"> ({poms.filter((p) => p.path.startsWith('exchange:')).length} from Exchange)</span>}{scanned && <span className="text-content-faint"> from {scanned}</span>}, <b className="text-content">{keys.length}</b> connectors and modules</span>
                 {changes > 0 ? <span className="text-err font-medium">{changes} {changes === 1 ? 'use needs' : 'uses need'} a change for Mule {target}</span> : keys.length > 0 && byConnector.every((c) => c.best || D.NOT_IN_EXCHANGE[c.k.split(':')[0]]) && <span className="text-ok font-medium">Everything in Exchange works on Mule {target}</span>}
                 <span className="flex items-center gap-0.5 p-0.5 rounded-lg bg-surface-2 border border-line ml-auto">
                   {(['connector', 'app'] as const).map((v) => <button key={v} onClick={() => { setView(v); setOpen(null); }} className={`h-6 px-2.5 rounded-md text-[12px] ${view === v ? 'bg-surface text-content shadow-sm font-medium' : 'text-content-muted hover:text-content'}`}>{v === 'connector' ? 'By connector' : 'By app'}</button>)}
