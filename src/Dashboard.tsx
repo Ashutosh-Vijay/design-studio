@@ -3,14 +3,15 @@
 // is the working table (who published what, each API's endpoints, what changed, its conformance report);
 // Deployments is what runs where; Health checks the URLs you choose; Activity is every publish. It only reads,
 // and each part shows what this account may see: a missing permission is said where it applies, not an error.
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { save as saveDialog } from '@tauri-apps/plugin-dialog';
+import { save as saveDialog, open as openDialog } from '@tauri-apps/plugin-dialog';
+import { listen } from '@tauri-apps/api/event';
 import { openUrl, revealItemInDir } from '@tauri-apps/plugin-opener';
 import { downloadDir } from '@tauri-apps/api/path';
 import { Icons } from './components/Icons';
 import { Select } from './components/Popup';
-import { WindowControls } from './components/WindowControls';
+import { WindowControls, windowLabel } from './components/WindowControls';
 import { pickRandomLoader } from './components/Loaders';
 import { Modal, Spinner, btn, btnPrimary } from './App';
 import type { Me } from './SyncUI';
@@ -153,7 +154,7 @@ function Reading({ step, org }: { step: string | null; org: string }) {
   );
 }
 
-type Tab = 'overview' | 'apis' | 'deployments' | 'health' | 'activity';
+type Tab = 'overview' | 'apis' | 'deployments' | 'health' | 'activity' | 'upgrade';
 // The last reading of each organization, for the account that read it: another account starts clean.
 const lastReading = new Map<string, D.Reading>();
 let readBy = '';
@@ -316,7 +317,7 @@ export function DashboardScreen({ onClose, onConnect, openRoot, openName, onOpen
         ) : !reading || !s ? <Reading step={step} org={org?.name ?? ''} />
         : <>
           <div className="h-10 shrink-0 flex items-center gap-1 px-4 border-b border-line bg-surface">
-            {([['overview', 'Overview'], ['apis', 'APIs and assets'], ['deployments', 'Deployments'], ['health', 'Health'], ['activity', 'Activity']] as const).map(([id, label]) => (
+            {([['overview', 'Overview'], ['apis', 'APIs and assets'], ['deployments', 'Deployments'], ['health', 'Health'], ['activity', 'Activity'], ['upgrade', 'Upgrade check']] as const).map(([id, label]) => (
               <button key={id} onClick={() => setTab(id)} aria-pressed={tab === id}
                 className={`relative h-10 px-3 text-[12.5px] ${tab === id ? 'text-content font-semibold' : 'text-content-muted hover:text-content'}`}>
                 {label}
@@ -409,8 +410,252 @@ export function DashboardScreen({ onClose, onConnect, openRoot, openName, onOpen
 
           {tab === 'deployments' && <Deployments r={reading} onOpen={openApi} />}
           {tab === 'health' && <Health r={reading} />}
+          {tab === 'upgrade' && <Upgrade onNote={setNote} />}
           {tab === 'activity' && (reading.access.exchange !== 'ok' ? <NoAccess r={reading} s="exchange" what="what's been published in Exchange" /> : <Activity r={reading} onOpen={openApi} />)}
         </>}
+    </div>
+  );
+}
+
+// ---------- Upgrade check (PLAN 10.18): Mule apps' connectors and modules against a target runtime ----------
+// Three ways in: search a connector by name, add pom.xml files, or scan a folder for every pom.xml at any depth
+// (confirmed first, cancellable at any moment). Parents and BOMs among the poms fill in what the apps inherit.
+type Found = D.Connector | null | 'loading' | { error: string };
+let kept: { poms: D.Pom[]; target: string; scanned: string } | null = null; // survives leaving the tab
+// Development builds only: window.__ADS_PICK answers the file and folder pickers (the OS dialog can't be driven in tests).
+const devPick = () => (import.meta.env.DEV ? (window as unknown as { __ADS_PICK?: string | string[] }).__ADS_PICK : undefined);
+function Upgrade({ onNote }: { onNote: (t: string) => void }) {
+  const [poms, setPoms] = useState<D.Pom[]>(kept?.poms ?? []);
+  const [target, setTarget] = useState(kept?.target ?? '4.9.0');
+  const [scanned, setScanned] = useState(kept?.scanned ?? '');
+  const [scan, setScan] = useState<{ root: string; folders: number; poms: number; at: string } | null>(null);
+  const [found, setFound] = useState<Record<string, Found>>({});
+  const [view, setView] = useState<'connector' | 'app'>('connector');
+  const [open, setOpen] = useState<string | null>(null);
+  const [q, setQ] = useState(''); const [hits, setHits] = useState<{ groupId: string; assetId: string; name: string; version: string }[] | null>(null);
+  const [picked, setPicked] = useState<{ groupId: string; assetId: string } | null>(null);
+  useEffect(() => { kept = { poms, target, scanned }; }, [poms, target, scanned]);
+
+  const apps = useMemo(() => D.resolveApps(poms), [poms]);
+  const keys = useMemo(() => [...new Set(apps.flatMap((a) => a.uses.map((u) => `${u.groupId}:${u.artifactId}`)))].sort(), [apps]);
+  // Each connector's versions, six at a time; MUnit and other things Exchange doesn't have are marked, not asked for.
+  useEffect(() => {
+    const todo = keys.filter((k) => found[k] === undefined && !D.NOT_IN_EXCHANGE[k.split(':')[0]]);
+    if (!todo.length) return;
+    setFound((f) => ({ ...f, ...Object.fromEntries(todo.map((k) => [k, 'loading' as const])) }));
+    let i = 0;
+    const next = async (): Promise<void> => {
+      const k = todo[i++]; if (!k) return;
+      const [g, a] = k.split(':');
+      try { const c = await D.connectorVersions(g, a); setFound((f) => ({ ...f, [k]: c })); } catch (e) { setFound((f) => ({ ...f, [k]: { error: String(e).replace(/^Error: /, '') } })); }
+      return next();
+    };
+    Promise.all(Array.from({ length: 6 }, next));
+  }, [keys]);
+  // The picked search result's versions, the same way.
+  useEffect(() => {
+    if (!picked) return; const k = `${picked.groupId}:${picked.assetId}`;
+    if (found[k] !== undefined) return;
+    setFound((f) => ({ ...f, [k]: 'loading' }));
+    D.connectorVersions(picked.groupId, picked.assetId).then((c) => setFound((f) => ({ ...f, [k]: c })), (e) => setFound((f) => ({ ...f, [k]: { error: String(e).replace(/^Error: /, '') } })));
+  }, [picked]);
+  useEffect(() => {
+    if (!q.trim()) { setHits(null); return; }
+    const t = setTimeout(() => D.searchConnectors(q.trim()).then(setHits, (e) => onNote(String(e).replace(/^Error: /, ''))), 350);
+    return () => clearTimeout(t);
+  }, [q]);
+  useEffect(() => {
+    const un = listen<{ folders: number; poms: number; at: string; win?: string }>('pom-scan', (e) => {
+      if (e.payload.win && e.payload.win !== windowLabel) return;
+      setScan((s) => (s ? { ...s, folders: e.payload.folders, poms: e.payload.poms, at: e.payload.at } : s));
+    });
+    return () => { un.then((f) => f()); };
+  }, []);
+
+  const add = (list: { path: string; text: string }[], from: string) => {
+    const read = list.map((x) => D.readPom(x.path, x.text)).filter((p): p is D.Pom => !!p);
+    setPoms((have) => [...have.filter((h) => !read.some((r) => r.path === h.path)), ...read]);
+    const bad = list.length - read.length;
+    onNote(`${from}: ${read.length} ${read.length === 1 ? 'pom' : 'poms'} read${bad ? `, ${bad} that aren't Maven poms skipped` : ''}.`);
+  };
+  async function addFiles() {
+    const r = devPick() ?? await openDialog({ multiple: true, title: 'Add pom.xml files', filters: [{ name: 'Maven pom', extensions: ['xml'] }] });
+    const files = (Array.isArray(r) ? r : typeof r === 'string' ? [r] : []) as string[];
+    if (!files.length) return;
+    const out: { path: string; text: string }[] = [];
+    for (const f of files) {
+      const p = f.replace(/\\/g, '/'), cut = p.lastIndexOf('/');
+      try { out.push({ path: f, text: await invoke<string>('read_text_file', { root: p.slice(0, cut) || '/', path: p.slice(cut + 1) }) }); } catch (e) { onNote(String(e)); }
+    }
+    add(out, files.length === 1 ? 'Added' : `Added ${files.length} files`);
+  }
+  async function scanFolder() {
+    const r = devPick() ?? await openDialog({ directory: true, title: 'Scan a folder for pom.xml files' });
+    if (typeof r !== 'string') return;
+    if (!(await ask(`Scan ${r} and every folder inside it for pom.xml files? A big folder (a whole drive) can take a while: you can cancel at any time.`, 'Scan'))) return;
+    setScan({ root: r, folders: 0, poms: 0, at: r });
+    try {
+      const res = await invoke<{ poms: { path: string; text: string }[]; folders: number; cancelled: boolean; capped: boolean }>('find_poms', { root: r });
+      if (res.cancelled) { onNote(`Scan cancelled after ${res.folders} folders. Nothing was added.`); return; }
+      add(res.poms, `Scanned ${res.folders} folders${res.capped ? ', stopped at 500 poms' : ''}`);
+      setScanned(r);
+    } catch (e) { onNote(String(e).replace(/^Error: /, '')); }
+    finally { setScan(null); }
+  }
+
+  const row = (k: string) => found[k];
+  const status = (k: string, version: string) => {
+    const c = row(k);
+    if (D.NOT_IN_EXCHANGE[k.split(':')[0]]) return { tone: 'faint' as const, text: 'Not in Exchange', why: D.NOT_IN_EXCHANGE[k.split(':')[0]], v: null };
+    if (c === undefined || c === 'loading') return { tone: 'faint' as const, text: '…', why: '', v: null };
+    if (c === null) return { tone: 'warn' as const, text: 'Not found in Exchange', why: 'Not in Exchange, or not visible to this account (a custom connector of another organization).', v: null };
+    if ('error' in c) return { tone: 'warn' as const, text: "Couldn't read", why: c.error, v: null };
+    const v = D.verdict(c, version, target);
+    if (!version) return { tone: 'warn' as const, text: 'Version unknown', why: '', v };
+    if (v.fine === null) return { tone: 'warn' as const, text: 'Version not in Exchange', why: `Exchange has no ${version} of it`, v };
+    return v.fine ? { tone: 'ok' as const, text: 'Works', why: '', v } : { tone: 'err' as const, text: 'Change', why: v.why, v };
+  };
+  const nameOf = (k: string) => { const c = row(k); return c && c !== 'loading' && !('error' in c) ? c.name : k.split(':')[1]; };
+  const byConnector = keys.map((k) => {
+    const uses = apps.flatMap((a) => a.uses.filter((u) => `${u.groupId}:${u.artifactId}` === k).map((u) => ({ app: a, u })));
+    const versions = [...new Set(uses.map((x) => x.u.version || '?'))].sort((a, b) => cmpVersion(b, a));
+    const st = uses.map((x) => status(k, x.u.version));
+    return { k, uses, versions, change: st.filter((s) => s.tone === 'err').length, unknown: st.filter((s) => s.tone === 'warn').length, best: st.find((s) => s.v)?.v ?? null };
+  });
+  const changes = byConnector.reduce((n, c) => n + c.change, 0);
+  const table = () => {
+    const lines = [['App', 'Connector or module', 'Group', 'In use', `Works on ${target}`, 'Why', 'Lowest that works', 'Newest that works'].join('\t')];
+    for (const a of apps) for (const u of a.uses) { const k = `${u.groupId}:${u.artifactId}`, s = status(k, u.version); lines.push([a.pom.name, nameOf(k), u.groupId, u.version || '?', s.text, s.why || u.note, s.v?.lowest ?? '', s.v?.newest ?? ''].join('\t')); }
+    return lines.join('\n');
+  };
+  const tone = (t: 'ok' | 'err' | 'warn' | 'faint') => (t === 'ok' ? 'text-ok' : t === 'err' ? 'text-err' : t === 'warn' ? 'text-warn' : 'text-content-faint');
+  const th = 'sticky top-0 z-10 h-8 px-3 text-left font-medium text-[11.5px] text-content-faint bg-bg border-b border-line whitespace-nowrap';
+  const td = 'h-8 px-3 border-b border-line-subtle';
+  const pick = picked ? row(`${picked.groupId}:${picked.assetId}`) : undefined;
+
+  return (
+    <div className="flex-1 min-h-0 flex flex-col">
+      <div className="shrink-0 flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-2 border-b border-line-subtle">
+        <span className="text-[12px] text-content-muted">Target runtime</span>
+        <Select value={target} onChange={setTarget} className="!h-7 w-[130px] text-[12px]" options={D.TARGETS.map((t) => ({ value: t, label: `Mule ${t}` }))} />
+        <span className="text-[11.5px] text-content-faint">Java {D.javaOf(target).join(', ')}</span>
+        <span className="w-px h-5 bg-line mx-1" />
+        <button className={btn} disabled={!!scan} onClick={addFiles}>Add pom files…</button>
+        <button className={btn} disabled={!!scan} onClick={scanFolder} title="Every pom.xml in a folder and the folders inside it">Scan a folder…</button>
+        {poms.length > 0 && <button className={btn} disabled={!!scan} onClick={() => { setPoms([]); setScanned(''); setOpen(null); }}>Clear</button>}
+        <label className="ml-auto flex items-center gap-1.5 h-7 w-[260px] px-2 rounded-md bg-surface-2 border border-line text-content-faint focus-within:border-accent-border">
+          <Icons.Search size={12} />
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search a connector or module" aria-label="Search a connector or module" spellCheck={false} className="flex-1 min-w-0 bg-transparent outline-none text-[12px] text-content" />
+          {q && <button aria-label="Clear" onClick={() => { setQ(''); setPicked(null); }} className="flex hover:text-content"><Icons.X size={11} /></button>}
+        </label>
+      </div>
+
+      {scan && (
+        <div className="shrink-0 flex items-center gap-3 px-4 py-2 border-b border-line-subtle bg-accent-dim text-[12px]">
+          <Spinner />
+          <span className="min-w-0 flex-1 truncate" title={scan.at}>Scanning {scan.root}: {scan.folders} folders, {scan.poms} poms found. <span className="text-content-faint">{scan.at}</span></span>
+          <button className={btn} onClick={() => invoke('find_poms_cancel').catch(() => {})}>Cancel</button>
+        </div>
+      )}
+
+      <div className="flex-1 min-h-0 flex">
+        <div className="flex-1 min-w-0 overflow-auto">
+          {hits && (
+            <div className="border-b border-line max-h-[300px] overflow-auto">
+              <div className="px-4 pt-3 pb-1 text-[11.5px] font-medium text-content-faint">Connectors and modules matching "{q}"</div>
+              {hits.length === 0 ? <div className="px-4 pb-3 text-[12.5px] text-content-faint">Nothing in Exchange matches.</div> : hits.map((h) => (
+                <button key={`${h.groupId}:${h.assetId}`} onClick={() => setPicked(h)} className={`w-full flex items-center gap-3 px-4 h-8 text-left text-[12.5px] ${picked?.assetId === h.assetId && picked.groupId === h.groupId ? 'bg-accent-dim' : 'hover:bg-[var(--hover-overlay)]'}`}>
+                  <span className="font-medium truncate">{h.name}</span><span className="text-content-faint font-mono text-[11.5px] truncate">{h.groupId}:{h.assetId}</span><span className="ml-auto font-mono text-[12px] text-content-muted">{h.version}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          {!poms.length && !hits ? (
+            <div className="max-w-[560px] mx-auto mt-14 px-6 text-center flex flex-col items-center gap-3">
+              <div className="text-[15px] font-semibold">Is your app ready for Mule {target}?</div>
+              <p className="m-0 text-[12.5px] text-content-muted leading-relaxed">Add your apps' pom.xml files, or scan a folder that holds them, parents and BOMs included. Each connector and module is checked against Exchange: whether the version you use runs on Mule {target}, and the lowest and newest versions that do. Or search one by name. The poms stay on this computer; only connector names go to Exchange.</p>
+              <div className="flex gap-2"><button className={btnPrimary} onClick={scanFolder}>Scan a folder…</button><button className={btn} onClick={addFiles}>Add pom files…</button></div>
+            </div>
+          ) : poms.length > 0 && (
+            <>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 px-4 py-2 border-b border-line-subtle text-[12px]">
+                <span className="text-content-secondary"><b className="text-content">{apps.length}</b> {apps.length === 1 ? 'app' : 'apps'} in {poms.length} {poms.length === 1 ? 'pom' : 'poms'}{scanned && <span className="text-content-faint"> from {scanned}</span>}, <b className="text-content">{keys.length}</b> connectors and modules</span>
+                {changes > 0 ? <span className="text-err font-medium">{changes} {changes === 1 ? 'use needs' : 'uses need'} a change for Mule {target}</span> : keys.length > 0 && byConnector.every((c) => c.best || D.NOT_IN_EXCHANGE[c.k.split(':')[0]]) && <span className="text-ok font-medium">Everything in Exchange works on Mule {target}</span>}
+                <span className="flex items-center gap-0.5 p-0.5 rounded-lg bg-surface-2 border border-line ml-auto">
+                  {(['connector', 'app'] as const).map((v) => <button key={v} onClick={() => { setView(v); setOpen(null); }} className={`h-6 px-2.5 rounded-md text-[12px] ${view === v ? 'bg-surface text-content shadow-sm font-medium' : 'text-content-muted hover:text-content'}`}>{v === 'connector' ? 'By connector' : 'By app'}</button>)}
+                </span>
+                <button className={btn} onClick={() => navigator.clipboard.writeText(table()).then(() => onNote('Copied every app and connector as a table: paste it into a spreadsheet.'))}>Copy as table</button>
+              </div>
+              {apps.some((a) => a.notes.length) && <div className="px-4 py-2 border-b border-line-subtle bg-warn-tint text-[12px] text-content-secondary select-text">{[...new Set(apps.flatMap((a) => a.notes))].join(' ')}</div>}
+              <table className="w-full text-[12.5px] border-separate border-spacing-0">
+                {view === 'connector' ? <>
+                  <thead><tr>{['Connector or module', 'In use', 'Apps', `On Mule ${target}`, 'Lowest that works', 'Newest that works'].map((h) => <th key={h} className={th}>{h}</th>)}</tr></thead>
+                  <tbody>{byConnector.map((c) => (<Fragment key={c.k}>
+                    <tr key={c.k} onClick={() => setOpen(open === c.k ? null : c.k)} className={`cursor-pointer ${open === c.k ? 'bg-accent-dim' : 'hover:bg-[var(--hover-overlay)]'}`}>
+                      <td className={`${td} max-w-[300px]`}><span className="block truncate font-medium" title={c.k}>{nameOf(c.k)}</span></td>
+                      <td className={`${td} font-mono text-[12px] whitespace-nowrap`}>{c.versions.join(', ')}</td>
+                      <td className={`${td} text-content-muted`}>{c.uses.length}</td>
+                      <td className={`${td} whitespace-nowrap`}>{(() => { const s = status(c.k, c.uses[0]?.u.version ?? ''); return c.change ? <span className="text-err">{c.change} of {c.uses.length} need a change</span> : c.unknown ? <span className={tone('warn')} title={s.why}>{s.text}</span> : <span className={tone(s.tone)} title={s.why}>{s.text === 'Works' ? 'All work' : s.text}</span>; })()}</td>
+                      <td className={`${td} font-mono text-[12px]`}>{c.best?.lowest || ''}</td>
+                      <td className={`${td} font-mono text-[12px]`}>{c.best?.newest || ''}</td>
+                    </tr>
+                    {open === c.k && c.uses.map(({ app, u }) => { const s = status(c.k, u.version); return (
+                      <tr key={c.k + app.pom.path} className="bg-surface">
+                        <td className={`${td} pl-8 text-content-secondary truncate max-w-[300px]`} title={app.pom.path}>{app.pom.name}</td>
+                        <td className={`${td} font-mono text-[12px]`}>{u.version || '?'}</td>
+                        <td className={`${td} text-content-faint`}>{app.runtime && `Mule ${app.runtime}`}</td>
+                        <td className={`${td}`} colSpan={3}><span className={tone(s.tone)}>{s.text}</span>{(s.why || u.note) && <span className="text-content-faint">: {s.why || u.note}</span>}</td>
+                      </tr>); })}
+                  </Fragment>))}</tbody>
+                </> : <>
+                  <thead><tr>{['App', 'Now on', 'Connectors and modules', `On Mule ${target}`].map((h) => <th key={h} className={th}>{h}</th>)}</tr></thead>
+                  <tbody>{apps.map((a) => { const st = a.uses.map((u) => status(`${u.groupId}:${u.artifactId}`, u.version)); const n = st.filter((s) => s.tone === 'err').length; return (<Fragment key={a.pom.path}>
+                    <tr key={a.pom.path} onClick={() => setOpen(open === a.pom.path ? null : a.pom.path)} className={`cursor-pointer ${open === a.pom.path ? 'bg-accent-dim' : 'hover:bg-[var(--hover-overlay)]'}`}>
+                      <td className={`${td} max-w-[320px]`}><span className="block truncate font-medium" title={a.pom.path}>{a.pom.name}</span></td>
+                      <td className={`${td} text-content-muted whitespace-nowrap`}>{a.runtime ? `Mule ${a.runtime}` : <span className="text-content-ghost">not set</span>}{a.pom.packaging === 'mule-domain' && <span className="ml-2 text-[10.5px] px-1.5 py-px rounded border border-line text-content-muted">Domain</span>}</td>
+                      <td className={`${td} text-content-muted`}>{a.uses.length}</td>
+                      <td className={`${td}`}>{n ? <span className="text-err">{n} to change</span> : st.some((s) => s.tone === 'warn') ? <span className="text-warn">Some unknown</span> : <span className="text-ok">All work</span>}</td>
+                    </tr>
+                    {open === a.pom.path && a.uses.map((u, i) => { const k = `${u.groupId}:${u.artifactId}`, s = st[i]; return (
+                      <tr key={a.pom.path + k} className="bg-surface">
+                        <td className={`${td} pl-8 text-content-secondary`}>{nameOf(k)}</td>
+                        <td className={`${td} font-mono text-[12px]`}>{u.version || '?'}</td>
+                        <td className={`${td}`} colSpan={2}><span className={tone(s.tone)}>{s.text}</span>{(s.why || u.note) && <span className="text-content-faint">: {s.why || u.note}</span>}{s.v && !s.v.fine && s.v.lowest && <span className="text-content-muted">. Lowest that works: <span className="font-mono">{s.v.lowest}</span>, newest: <span className="font-mono">{s.v.newest}</span></span>}</td>
+                      </tr>); })}
+                  </Fragment>); })}</tbody>
+                </>}
+              </table>
+              {apps.length === 0 && <div className="p-6 text-center text-[12.5px] text-content-faint">None of these poms is a Mule app or domain (packaging mule-application or mule-domain), so there's nothing to check. Parents and BOMs are used once an app that inherits from them is added.</div>}
+            </>
+          )}
+        </div>
+
+        {picked && (
+          <aside className="w-[380px] shrink-0 border-l border-line flex flex-col min-h-0">
+            <div className="shrink-0 flex items-start gap-2 px-4 py-3 border-b border-line">
+              <div className="min-w-0 flex-1"><div className="font-semibold truncate">{pick && pick !== 'loading' && !('error' in pick) ? pick.name : picked.assetId}</div><div className="font-mono text-[11px] text-content-faint truncate">{picked.groupId}:{picked.assetId}</div></div>
+              <button aria-label="Close" onClick={() => setPicked(null)} className="flex p-1 rounded hover:bg-surface-2 text-content-faint hover:text-content"><Icons.X size={13} /></button>
+            </div>
+            {pick === undefined || pick === 'loading' ? <div className="p-4 flex items-center gap-2 text-[12.5px] text-content-faint"><Spinner />Reading its versions from Exchange…</div>
+              : pick === null ? <div className="p-4 text-[12.5px] text-content-faint">Exchange lists no versions for it.</div>
+              : 'error' in pick ? <div className="p-4 text-[12.5px] text-err">{pick.error}</div>
+              : (() => { const v = D.verdict(pick, '', target); return (<>
+                <div className="shrink-0 px-4 py-3 border-b border-line-subtle text-[12.5px] leading-relaxed">
+                  {v.newest ? <>On Mule {target}: lowest <span className="font-mono font-semibold">{v.lowest}</span>, newest <span className="font-mono font-semibold">{v.newest}</span>.</> : <span className="text-err">No version runs on Mule {target}.</span>}
+                  <button className="block mt-1 text-[12px] text-accent hover:underline" onClick={() => openUrl(`https://www.mulesoft.com/exchange/${picked.groupId}/${picked.assetId}/`)}>Release notes in Exchange</button>
+                </div>
+                <div className="flex-1 min-h-0 overflow-auto">
+                  <table className="w-full text-[12px] border-separate border-spacing-0">
+                    <thead><tr>{['Version', 'Needs Mule', 'Java', `On ${target}`].map((h) => <th key={h} className={th}>{h}</th>)}</tr></thead>
+                    <tbody>{pick.versions.map((x) => { const ok = D.works(x, target); return (
+                      <tr key={x.version}><td className={`${td} font-mono`}>{x.version}</td><td className={`${td} font-mono text-content-muted`}>{x.minMule || '?'}</td><td className={`${td} text-content-muted`}>{(x.java.length ? x.java : [8, 11]).join(', ')}</td>
+                        <td className={`${td}`}>{ok ? <span className="text-ok">Works</span> : <span className="text-content-faint">{D.whyNot(x, target)}</span>}</td></tr>); })}</tbody>
+                  </table>
+                </div>
+              </>); })()}
+          </aside>
+        )}
+      </div>
     </div>
   );
 }

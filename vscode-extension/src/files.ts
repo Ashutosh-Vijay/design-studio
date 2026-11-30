@@ -127,6 +127,8 @@ const watchers = new Map<string, fs.FSWatcher>(); // by tab
 const IGNORED = ['.git', 'node_modules', '.apidesigner', 'target'];
 const recoveryPath = (root: string, p: string) => { if (p.includes('..')) throw new Error('Bad path'); return path.join(root, '.apidesigner', 'recovery', p); };
 
+// The folder scan to stop, per tab (find_poms).
+const pomCancel = new Map<string, boolean>();
 export async function fileCommand(cmd: string, a: Record<string, any>, emit: (event: string, payload: unknown) => void, tab = ''): Promise<unknown> {
   switch (cmd) {
     case 'open_project': {
@@ -137,6 +139,32 @@ export async function fileCommand(cmd: string, a: Record<string, any>, emit: (ev
       files.sort((x, y) => (x.path < y.path ? -1 : x.path > y.path ? 1 : 0)); dirs.sort();
       return { root, name: path.basename(root.replace(/[\\/]+$/, '')) || root, main: findMain(root, files), files, dirs };
     }
+    // The Upgrade check's folder scan (lib.rs, find_poms): every pom.xml under the folder, cancellable between folders.
+    case 'find_poms': {
+      const start: string = a.root;
+      if (!fs.existsSync(start) || !fs.statSync(start).isDirectory()) throw new Error(`${start} isn't a folder.`);
+      const SKIP = new Set(['node_modules', 'target', '.git', '.mule', '.apidesigner', 'exchange_modules', '.idea']);
+      pomCancel.set(tab, false);
+      const stack = [start], out: { path: string; text: string }[] = [];
+      let folders = 0, last = Date.now();
+      while (stack.length) {
+        if (pomCancel.get(tab)) return { poms: out, folders, cancelled: true, capped: false };
+        const dir = stack.pop()!; folders++;
+        let entries: fs.Dirent[];
+        try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); } catch { continue; } // a folder this account can't read is passed over
+        for (const e of entries) {
+          const p = path.join(dir, e.name);
+          if (e.isDirectory() && !e.isSymbolicLink()) { if (!SKIP.has(e.name)) stack.push(p); }
+          else if (e.isFile() && e.name === 'pom.xml') {
+            try { if ((await fs.promises.stat(p)).size <= 2_000_000) out.push({ path: p, text: await fs.promises.readFile(p, 'utf8') }); } catch { /* unreadable: left out */ }
+            if (out.length >= 500) return { poms: out, folders, cancelled: false, capped: true };
+          }
+        }
+        if (Date.now() - last > 250) { last = Date.now(); emit('pom-scan', { folders, poms: out.length, at: dir }); }
+      }
+      return { poms: out, folders, cancelled: false, capped: false };
+    }
+    case 'find_poms_cancel': pomCancel.set(tab, true); return null;
     case 'read_text_file': {
       const full = inside(a.root, a.path);
       if (!fs.existsSync(full)) throw new Error(`File not found: ${a.path}`);

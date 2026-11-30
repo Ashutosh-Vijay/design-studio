@@ -1192,6 +1192,43 @@
         }
       },
       {
+        "name": "designStudio_upgrade_check",
+        "toolReferenceName": "designStudio_upgrade_check",
+        "displayName": "Design Studio: Upgrade check",
+        "modelDescription": "Check Mule apps' connectors and modules against a target Mule runtime (the Dashboard's Upgrade check): give a folder (every pom.xml under it, parents and BOMs used to fill in inherited versions) or pom.xml paths, or one connector by name. For each use: the version in use, whether it runs on the target (Exchange's min-mule-version and Java support; Mule 4.9 and later run on Java 17 only), and the lowest and newest versions that do. Reads Exchange only.",
+        "userDescription": "Check Mule apps' connectors and modules against a target Mule runtime (the Dashboard's Upgrade check): give a folder (every pom.xml under it, parents and BOMs used to fill in inherited versions) or pom.xml paths, or one connector by name.",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(symbol-structure)",
+        "tags": [
+          "design-studio",
+          "mulesoft",
+          "raml",
+          "oas",
+          "read-only"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "folder": {
+              "type": "string",
+              "description": "A folder to scan for pom.xml files, at any depth"
+            },
+            "pom_paths": {
+              "type": "array",
+              "description": "pom.xml file paths"
+            },
+            "connector": {
+              "type": "string",
+              "description": "Instead: one connector or module, by asset id or name, like mule-salesforce-connector"
+            },
+            "target": {
+              "type": "string",
+              "description": "Target Mule runtime, like 4.9.0 (default 4.9.0)"
+            }
+          }
+        }
+      },
+      {
         "name": "designStudio_conformance_report",
         "toolReferenceName": "designStudio_conformance_report",
         "displayName": "Design Studio: Conformance report",

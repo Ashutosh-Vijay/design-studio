@@ -236,6 +236,47 @@ export const TOOLS: Tool[] = [
           managedIn: x.managed.map((m) => m.env), urn: x.urn })),
         notes: r.notes };
     } },
+  { name: 'upgrade_check', readOnly: true, description: "Check Mule apps' connectors and modules against a target Mule runtime (the Dashboard's Upgrade check): give a folder (every pom.xml under it, parents and BOMs used to fill in inherited versions) or pom.xml paths, or one connector by name. For each use: the version in use, whether it runs on the target (Exchange's min-mule-version and Java support; Mule 4.9 and later run on Java 17 only), and the lowest and newest versions that do. Reads Exchange only.",
+    props: { folder: str('A folder to scan for pom.xml files, at any depth'), pom_paths: { type: 'array', description: 'pom.xml file paths' } as never, connector: str('Instead: one connector or module, by asset id or name, like mule-salesforce-connector'), target: str('Target Mule runtime, like 4.9.0 (default 4.9.0)') },
+    run: async (a) => {
+      // MuleSoft's public connectors need no sign-in; custom ones of the person's organization do (connectorVersions).
+      const target = String(a.target ?? '4.9.0');
+      if (a.connector) {
+        const hits = await D.searchConnectors(String(a.connector));
+        const h = hits.find((x) => x.assetId === a.connector) ?? hits[0];
+        if (!h) return `Nothing in Exchange matches ${a.connector}.`;
+        const c = await D.connectorVersions(h.groupId, h.assetId); if (!c) return `${h.assetId} has no versions in Exchange.`;
+        const v = D.verdict(c, '', target);
+        return { connector: c.name, groupId: c.groupId, assetId: c.assetId, target, java: D.javaOf(target), lowestThatWorks: v.lowest || null, newestThatWorks: v.newest || null,
+          versions: c.versions.slice(0, 40).map((x) => ({ version: x.version, needsMule: x.minMule || null, java: x.java.length ? x.java : [8, 11], works: D.works(x, target) })) };
+      }
+      let files: { path: string; text: string }[] = [];
+      if (a.folder) {
+        const r = await invoke<{ poms: { path: string; text: string }[]; folders: number; capped: boolean }>('find_poms', { root: String(a.folder) });
+        files = r.poms;
+      }
+      for (const p of (Array.isArray(a.pom_paths) ? a.pom_paths : []) as string[]) {
+        const s = p.replace(/\\/g, '/'), cut = s.lastIndexOf('/');
+        files.push({ path: p, text: await invoke<string>('read_text_file', { root: s.slice(0, cut) || '/', path: s.slice(cut + 1) }) });
+      }
+      if (!files.length) throw new Error('Give a folder, pom_paths or a connector.');
+      const apps = D.resolveApps(files.map((f) => D.readPom(f.path, f.text)).filter((p): p is D.Pom => !!p));
+      const keys = [...new Set(apps.flatMap((x) => x.uses.map((u) => `${u.groupId}:${u.artifactId}`)))];
+      const got = new Map<string, D.Connector | null | string>();
+      let i = 0;
+      const next = async (): Promise<void> => { const k = keys[i++]; if (!k) return; const [g, id] = k.split(':'); if (D.NOT_IN_EXCHANGE[g]) got.set(k, D.NOT_IN_EXCHANGE[g]); else try { got.set(k, await D.connectorVersions(g, id)); } catch (e) { got.set(k, String(e)); } return next(); };
+      await Promise.all(Array.from({ length: 6 }, next));
+      let change = 0;
+      const out = apps.map((x) => ({ app: x.pom.name, pom: x.pom.path, runtime: x.runtime || null, notes: x.notes,
+        uses: x.uses.map((u) => {
+          const c = got.get(`${u.groupId}:${u.artifactId}`);
+          if (!c || typeof c === 'string') return { groupId: u.groupId, artifactId: u.artifactId, version: u.version || null, status: c ? 'not checked' : 'not found in Exchange', note: typeof c === 'string' ? c : u.note };
+          const v = D.verdict(c, u.version, target);
+          if (v.fine === false) change++;
+          return { name: c.name, groupId: u.groupId, artifactId: u.artifactId, version: u.version || null, worksOnTarget: v.fine, why: v.why || u.note || undefined, lowestThatWorks: v.lowest || null, newestThatWorks: v.newest || null };
+        }) }));
+      return { target, java: D.javaOf(target), apps: out.length, poms: files.length, usesToChange: change, results: out };
+    } },
   { name: 'conformance_report', readOnly: true, description: "One governed API's API Governance report: each ruleset passed or failed, and each failing rule with its message and the place in the spec. Take the urn from org_dashboard.",
     props: { urn: str('The API\'s urn from org_dashboard') }, required: ['urn'],
     run: async (a) => D.report(String(a.urn)) },

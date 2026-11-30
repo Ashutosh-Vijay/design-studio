@@ -68,7 +68,7 @@ export function activate(context: vscode.ExtensionContext) {
   async function handle(t: Tab, cmd: string, a: Record<string, any>): Promise<unknown> {
     const emit = emitTo(t);
     if (cmd === 'amf') return amf(t.id, ext, emit, a.op, a.args ?? {});
-    if (cmd.startsWith('anypoint_')) { const r = await anypointCommand(cmd, a, t.id, emit); if (r !== undefined) return r; }
+    if (cmd.startsWith('anypoint_') || cmd === 'exchange_public_graph') { const r = await anypointCommand(cmd, a, t.id, emit); if (r !== undefined) return r; }
     if (cmd === 'mcp_ready') { t.markReady(); return null; }
     if (cmd.startsWith('mcp_')) { const r = await mcpCommand(cmd, a, version, emitActive); if (r !== undefined) return r; }
     const r = await fileCommand(cmd, a, emit, t.id);

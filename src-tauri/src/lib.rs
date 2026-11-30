@@ -98,6 +98,54 @@ fn open_project(root: String) -> Result<Project, String> {
   Ok(Project { root, name, main, files, dirs })
 }
 
+// The Upgrade check's folder scan (PLAN 10.18): every pom.xml under a folder the person confirmed, at any depth,
+// with their text. Folders that never hold a Mule app's own pom are skipped, links aren't followed (no loops), and
+// the cancel flag is read before every folder, so a scan of a whole drive stops the moment Cancel is pressed.
+// Progress goes to the asking window a few times a second. One scan at a time per app is all the UI starts.
+static POM_SCAN_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[derive(Serialize)]
+struct FoundPom { path: String, text: String }
+#[derive(Serialize)]
+struct PomScan { poms: Vec<FoundPom>, folders: usize, cancelled: bool, capped: bool }
+#[tauri::command]
+async fn find_poms(window: tauri::Window, root: String) -> Result<PomScan, String> {
+  use std::sync::atomic::Ordering;
+  use tauri::Emitter;
+  POM_SCAN_CANCEL.store(false, Ordering::SeqCst);
+  tauri::async_runtime::spawn_blocking(move || {
+    let win = window.label().to_string();
+    let start = PathBuf::from(&root);
+    if !start.is_dir() { return Err(format!("{root} isn't a folder.")); }
+    const SKIP: [&str; 7] = ["node_modules", "target", ".git", ".mule", ".apidesigner", "exchange_modules", ".idea"];
+    let (mut stack, mut out, mut folders) = (vec![start], Vec::new(), 0usize);
+    let mut last = std::time::Instant::now();
+    while let Some(dir) = stack.pop() {
+      if POM_SCAN_CANCEL.load(Ordering::SeqCst) { return Ok(PomScan { poms: out, folders, cancelled: true, capped: false }); }
+      folders += 1;
+      let Ok(entries) = fs::read_dir(&dir) else { continue }; // a folder this account can't read is passed over
+      for e in entries.flatten() {
+        let Ok(ft) = e.file_type() else { continue };
+        let name = e.file_name().to_string_lossy().to_string();
+        if ft.is_dir() && !ft.is_symlink() { if !SKIP.contains(&name.as_str()) { stack.push(e.path()); } }
+        else if ft.is_file() && name == "pom.xml" {
+          // A pom over 2 MB isn't a hand-written one; it's left out rather than read.
+          if e.metadata().map(|m| m.len() <= 2_000_000).unwrap_or(false) {
+            if let Ok(text) = fs::read_to_string(e.path()) { out.push(FoundPom { path: e.path().to_string_lossy().to_string(), text }); }
+          }
+          if out.len() >= 500 { return Ok(PomScan { poms: out, folders, cancelled: false, capped: true }); }
+        }
+      }
+      if last.elapsed() > std::time::Duration::from_millis(250) {
+        last = std::time::Instant::now();
+        let _ = window.emit_to(&win, "pom-scan", serde_json::json!({ "folders": folders, "poms": out.len(), "at": dir.to_string_lossy(), "win": win }));
+      }
+    }
+    Ok(PomScan { poms: out, folders, cancelled: false, capped: false })
+  }).await.map_err(|e| e.to_string())?
+}
+#[tauri::command]
+fn find_poms_cancel() { POM_SCAN_CANCEL.store(true, std::sync::atomic::Ordering::SeqCst); }
+
 #[tauri::command]
 fn read_text_file(root: String, path: String) -> Result<String, String> {
   let root_path = PathBuf::from(&root).canonicalize().map_err(|e| e.to_string())?;
@@ -454,8 +502,8 @@ pub fn run() {
       amf::start_in_background(app.handle(), "main");
       Ok(())
     })
-    .invoke_handler(tauri::generate_handler![open_project, read_text_file, read_file_exact, save_text_file, write_file_exact, rename_file, delete_file, create_dir, export_zip, import_zip, import_into, fetch_url, amf::amf, watch::watch_project, watch::write_recovery, watch::clear_recovery, watch::list_recovery,
-      anypoint::anypoint_connect, anypoint::anypoint_status, anypoint::anypoint_disconnect, anypoint::anypoint_api, anypoint::anypoint_hold_lock, anypoint::anypoint_release_lock, anypoint::anypoint_fetch_dependency, anypoint::anypoint_set_read_only, anypoint::anypoint_set_org, anypoint::anypoint_regions, anypoint::health_check, anypoint::health_secret,
+    .invoke_handler(tauri::generate_handler![open_project, find_poms, find_poms_cancel, read_text_file, read_file_exact, save_text_file, write_file_exact, rename_file, delete_file, create_dir, export_zip, import_zip, import_into, fetch_url, amf::amf, watch::watch_project, watch::write_recovery, watch::clear_recovery, watch::list_recovery,
+      anypoint::anypoint_connect, anypoint::anypoint_status, anypoint::anypoint_disconnect, anypoint::anypoint_api, anypoint::exchange_public_graph, anypoint::anypoint_hold_lock, anypoint::anypoint_release_lock, anypoint::anypoint_fetch_dependency, anypoint::anypoint_set_read_only, anypoint::anypoint_set_org, anypoint::anypoint_regions, anypoint::health_check, anypoint::health_secret,
       anypoint::anypoint_dev_session, anypoint::anypoint_dev_deny, remember_theme, prefs_load, prefs_save, open_window, project_window, claim_project, mcp::mcp_start, mcp::mcp_stop, mcp::mcp_status, mcp::mcp_reply])
     .on_window_event(|w, e| match e {
       // AI tools work in the window used last.

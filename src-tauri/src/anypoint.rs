@@ -515,6 +515,21 @@ fn call_in(app: &AppHandle, method: &str, path: &str, body: Option<&Value>, org:
   Err("Anypoint keeps refusing the sign-in. Sign in again.".into())
 }
 
+// The Upgrade check's reading of MuleSoft's public connectors (PLAN 10.18): the US Exchange's Graph API, with no
+// token, whatever cloud the person signed in to. Regional Exchanges keep only recent versions of them (proven
+// 2026-12-01: the UK has 2 HTTP connector versions, the US all 69). A read query or nothing, like call()'s guard.
+#[tauri::command]
+pub async fn exchange_public_graph(query: String) -> Result<Reply, String> {
+  tauri::async_runtime::spawn_blocking(move || {
+    let q = query.to_lowercase();
+    if q.contains("mutation") || q.contains("subscription") { return Err("Only read queries go to Exchange's Graph API.".into()); }
+    let res = client().post(format!("https://anypoint.mulesoft.com{GRAPH}")).json(&json!({ "query": query })).header("accept", "application/json").send().map_err(|e| format!("Couldn't reach Exchange: {e}"))?;
+    let status = res.status().as_u16();
+    let text = res.text().unwrap_or_default();
+    Ok(Reply { status, json: serde_json::from_str(&text).unwrap_or(Value::Null), text })
+  }).await.map_err(|e| e.to_string())?
+}
+
 // One authorized Anypoint request (Design Center, Exchange, who-am-I), with the org and owner headers.
 #[tauri::command]
 pub async fn anypoint_api(app: AppHandle, method: String, path: String, body: Option<Value>, org: Option<String>, env: Option<String>, form: Option<Value>) -> Result<Reply, String> {

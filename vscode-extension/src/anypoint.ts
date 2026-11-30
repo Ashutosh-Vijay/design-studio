@@ -279,6 +279,16 @@ export async function anypointCommand(cmd: string, a: Record<string, any>, tab =
       writeConn(conn);
       return null;
     }
+    // MuleSoft's public connectors from the US Exchange, no token, read queries only (anypoint.rs, exchange_public_graph).
+    case 'exchange_public_graph': {
+      const q = String(a.query ?? '');
+      if (/mutation|subscription/i.test(q)) throw new Error("Only read queries go to Exchange's Graph API.");
+      let r: Response;
+      try { r = await send(`https://anypoint.mulesoft.com${GRAPH}`, () => ({ method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify({ query: q }), signal: AbortSignal.timeout(60000) }), true); }
+      catch (e) { throw new Error(`Couldn't reach Exchange: ${why(e)}`); }
+      const text = await r.text(); let j: unknown = null; try { j = JSON.parse(text); } catch { /* not JSON */ }
+      return { status: r.status, json: j, text };
+    }
     case 'anypoint_api': return call(a.method, a.path, a.body ?? undefined, a.org ?? undefined, a.env ?? undefined, a.form ?? undefined);
     case 'anypoint_fetch_dependency': {
       const safe = (s: string) => !!s && s !== '.' && s !== '..' && /^[A-Za-z0-9._-]+$/.test(s);

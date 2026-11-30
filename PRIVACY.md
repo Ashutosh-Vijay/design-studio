@@ -11,6 +11,7 @@ Your spec projects, settings, recent projects, Academy progress and unsaved-work
 ## What goes over the network, and only for this
 
 - **Anypoint**, after you sign in: your specs and project changes go to and from your own Anypoint organization when you pull, push or publish, and the app reads Design Center and Exchange for you. The Dashboard also reads your organization's environments, API Governance, API Manager and Runtime Manager, and the published specs of your APIs; it only reads. A small daily summary of its counts (how many APIs, how many governed and conformant) and the addresses you check under Health are kept on your computer.
+- **Upgrade check** (Dashboard): your `pom.xml` files are read on this computer only; just the names of the connectors and modules in them go to Exchange, to read their versions.
 - **Health checks** (Dashboard): one request to each address you type in, with the method, headers and body you set, only when you press Check.
 - **Signing in**: the app reads the public list of its own Connected Apps from GitHub (or jsDelivr). The sign-in itself goes only to Anypoint.
 - **Updates** (desktop app only): a check for a newer version on GitHub Releases, which can be turned off in Settings. The VS Code extension is updated by the Marketplace.

@@ -20,6 +20,8 @@ const send = async (args: Record<string, unknown>): Promise<Reply> => {
 };
 const get = (path: string, env?: { org: string; env: string }) => send({ method: 'GET', path, org: env?.org ?? null, env: env?.env ?? null });
 const graph = (query: string) => send({ method: 'POST', path: '/graph/api/v2/graphql', body: { query } });
+// The US Exchange's public Graph API, no sign-in (the Upgrade check: MuleSoft's connectors, every version).
+const publicGraph = (query: string) => invoke<Reply>('exchange_public_graph', { query }).catch((e) => ({ status: LOST, json: null, text: String(e) }));
 
 export type Gov = 'failing' | 'validating' | 'conformant' | 'none';
 export type Api = {
@@ -628,3 +630,152 @@ export function endpointWorkbook(list: ApiEndpoints[], o: EndpointOpts, org: str
   });
   return workbook([dash, index, all, ...per], o.title);
 }
+
+// ---------- Upgrade check (PLAN 10.18): a Mule app's connectors and modules against a target runtime ----------
+// Exchange records, per connector version, the lowest runtime it needs (min-mule-version) and the Java versions it's
+// certified on (is-java-N-supported). A version works on runtime T when it needs no newer runtime than T and runs
+// on a Java that T runs. Proven 2026-12-01; the Java table is MuleSoft's (docs.mulesoft.com/general/java-support).
+export const javaOf = (runtime: string) => cmpVersion(runtime, '4.9.0') >= 0 ? [17] : cmpVersion(runtime, '4.6.0') >= 0 ? [8, 11, 17] : [8, 11];
+export const TARGETS = ['4.9.0', '4.10.0', '4.8.0', '4.6.0'];
+
+export type Dep = { groupId: string; artifactId: string; version: string; classifier: string; scope: string; type: string };
+export type Pom = { path: string; groupId: string; artifactId: string; version: string; packaging: string; name: string;
+  parent: { groupId: string; artifactId: string; version: string; relativePath: string } | null; props: Record<string, string>; deps: Dep[]; managed: Dep[] };
+// A pom's own text, nothing resolved yet. Not a pom (or not XML): null.
+export function readPom(path: string, text: string): Pom | null {
+  const doc = new DOMParser().parseFromString(text, 'application/xml');
+  const project = doc.documentElement;
+  if (!project || project.nodeName !== 'project' || doc.getElementsByTagName('parsererror').length) return null;
+  const kids = (el: Element | null | undefined, name: string) => (el ? [...el.children].filter((c) => c.localName === name) : []);
+  const one = (el: Element | null | undefined, name: string) => kids(el, name)[0];
+  const txt = (el: Element | null | undefined, name: string) => one(el, name)?.textContent?.trim() ?? '';
+  const depsIn = (el: Element | undefined) => kids(one(el, 'dependencies'), 'dependency').map((d) => ({ groupId: txt(d, 'groupId'), artifactId: txt(d, 'artifactId'), version: txt(d, 'version'), classifier: txt(d, 'classifier'), scope: txt(d, 'scope'), type: txt(d, 'type') }));
+  const p = one(project, 'parent');
+  const props: Record<string, string> = {};
+  for (const c of [...(one(project, 'properties')?.children ?? [])]) props[c.localName] = c.textContent?.trim() ?? '';
+  return {
+    path, groupId: txt(project, 'groupId') || txt(p, 'groupId'), artifactId: txt(project, 'artifactId'), version: txt(project, 'version') || txt(p, 'version'),
+    packaging: txt(project, 'packaging') || 'jar', name: txt(project, 'name') || txt(project, 'artifactId'),
+    parent: p ? { groupId: txt(p, 'groupId'), artifactId: txt(p, 'artifactId'), version: txt(p, 'version'), relativePath: txt(p, 'relativePath') } : null,
+    props, deps: depsIn(project), managed: depsIn(one(project, 'dependencyManagement')),
+  };
+}
+
+// What each app uses, with parents and BOMs from the same set filled in: inherited properties, dependencies and
+// managed versions, ${...} resolved. A version that can't be found says where it was looked for, never a guess.
+export type Use = { groupId: string; artifactId: string; version: string; note: string };
+export type AppPoms = { pom: Pom; runtime: string; uses: Use[]; notes: string[] };
+export function resolveApps(poms: Pom[]): AppPoms[] {
+  const norm = (s: string) => s.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  const dirOf = (s: string) => norm(s).replace(/\/[^/]*$/, '');
+  const byGa = new Map(poms.map((p) => [`${p.groupId}:${p.artifactId}`, p]));
+  const byPath = new Map(poms.map((p) => [norm(p.path), p]));
+  const parentOf = (p: Pom) => {
+    if (!p.parent) return null;
+    const rel = (p.parent.relativePath || '../pom.xml').replace(/\\/g, '/');
+    const parts = [...dirOf(p.path).split('/'), ...rel.split('/')], out: string[] = [];
+    for (const x of parts) { if (x === '..') out.pop(); else if (x && x !== '.') out.push(x); }
+    const file = (dirOf(p.path).startsWith('/') ? '/' : '') + out.join('/');
+    const at = byPath.get(norm(/\.xml$/i.test(file) ? file : `${file}/pom.xml`));
+    const found = at && at.artifactId === p.parent.artifactId ? at : byGa.get(`${p.parent.groupId}:${p.parent.artifactId}`) ?? null;
+    return found === p ? null : found;
+  };
+  const chain = (p: Pom) => { const c: Pom[] = []; for (let x: Pom | null = p; x && !c.includes(x) && c.length < 20; x = parentOf(x)) c.unshift(x); return c; };
+  const propsOf = (p: Pom) => {
+    const all: Record<string, string> = {};
+    for (const x of chain(p)) Object.assign(all, x.props, { 'project.version': x.version, 'project.groupId': x.groupId, 'project.artifactId': x.artifactId });
+    if (p.parent) Object.assign(all, { 'project.parent.version': p.parent.version, 'parent.version': p.parent.version });
+    return all;
+  };
+  const fill = (s: string, props: Record<string, string>) => { let v = s; for (let i = 0; i < 10 && /\$\{/.test(v); i++) v = v.replace(/\$\{([^}]+)\}/g, (m, k) => props[k] ?? m); return v; };
+  // Managed versions: each pom in the chain, then each BOM it imports (scope import, type pom), itself resolved.
+  const managedOf = (p: Pom, seen = new Set<Pom>()): Map<string, string> => {
+    const out = new Map<string, string>();
+    if (seen.has(p)) return out; seen.add(p);
+    for (const x of chain(p)) {
+      const props = propsOf(x);
+      for (const d of x.managed) {
+        if (d.scope === 'import' && d.type === 'pom') { const bom = byGa.get(`${fill(d.groupId, props)}:${fill(d.artifactId, props)}`); if (bom) for (const [k, v] of managedOf(bom, seen)) out.set(k, v); }
+        else if (d.version) out.set(`${fill(d.groupId, props)}:${fill(d.artifactId, props)}`, fill(d.version, props));
+      }
+    }
+    return out;
+  };
+  const apps = poms.filter((p) => /^mule-(application|domain)$/.test(p.packaging) || (p.packaging !== 'pom' && p.deps.some((d) => d.classifier === 'mule-plugin')));
+  return apps.map((pom) => {
+    const props = propsOf(pom), managed = managedOf(pom), notes: string[] = [];
+    if (pom.parent && !parentOf(pom)) notes.push(`Its parent ${pom.parent.groupId}:${pom.parent.artifactId} ${pom.parent.version} isn't among these poms, so what it sets isn't known.`);
+    const uses = new Map<string, Use>();
+    for (const x of chain(pom)) for (const d of x.deps) {
+      if (d.classifier !== 'mule-plugin') continue;
+      const g = fill(d.groupId, props), a = fill(d.artifactId, props), k = `${g}:${a}`;
+      const raw = d.version ? fill(d.version, props) : managed.get(k) ?? '';
+      const version = /\$\{/.test(raw) ? '' : raw;
+      uses.set(k, { groupId: g, artifactId: a, version, note: version ? '' : raw ? `Version ${raw} isn't set in these poms.` : 'No version here: it comes from a parent or BOM that isn\'t among these poms.' });
+    }
+    const runtime = fill(props['app.runtime'] ?? '', props);
+    return { pom, runtime: /\$\{/.test(runtime) ? '' : runtime, uses: [...uses.values()], notes };
+  });
+}
+
+// Every version of one connector or module with what it needs, newest first. The Graph API's search, paged and kept
+// to the exact asset (proven: all 178 Salesforce versions in about 7 s). Read once per app session.
+export type ConnVersion = { version: string; minMule: string; java: number[] };
+export type Connector = { groupId: string; assetId: string; name: string; versions: ConnVersion[] };
+const connectors = new Map<string, Promise<Connector | null>>();
+export function connectorVersions(groupId: string, assetId: string): Promise<Connector | null> {
+  const k = `${groupId}:${assetId}`;
+  if (!connectors.has(k)) connectors.set(k, (async () => {
+    type G = { groupId: string; assetId: string; name: string; version: string; attributes?: { key: string | null; value: string }[] };
+    // MuleSoft's own and partners' connectors from the US Exchange (every version; regional ones keep only recent
+    // versions), then, if it isn't there, the signed-in organization's (a custom connector).
+    const read = async (ask: (q: string) => Promise<Reply>) => {
+      const all: G[] = [];
+      for (let offset = 0; offset < 3000; offset += 250) {
+        const r = await ask(`{ assets(searchTerm: ${JSON.stringify(assetId)}, types: ["extension"], latestVersionsOnly: false, limit: 250, offset: ${offset}) { groupId assetId name version attributes { key value } } }`);
+        if (r.status >= 300 || !Array.isArray(r.json?.data?.assets)) throw new Error(`Exchange didn't answer for ${assetId} (${r.status}).`);
+        all.push(...r.json.data.assets.filter((a: G) => a.groupId === groupId && a.assetId === assetId));
+        if (r.json.data.assets.length < 250) break;
+      }
+      return all;
+    };
+    let all: G[];
+    try { all = await read(publicGraph); if (!all.length) all = await read(graph).catch(() => []); }
+    catch (e) { connectors.delete(k); throw e; }
+    if (!all.length) return null;
+    const at = (a: G, key: string) => a.attributes?.find((x) => x.key === key)?.value;
+    const versions = all.map((a) => ({ version: a.version, minMule: at(a, 'min-mule-version') ?? '', java: [8, 11, 17, 21].filter((j) => at(a, `is-java-${j}-supported`) === 'true') }))
+      .filter((v, i, l) => l.findIndex((x) => x.version === v.version) === i).sort((a, b) => cmpVersion(b.version, a.version));
+    return { groupId, assetId, name: all[0].name || assetId, versions };
+  })());
+  return connectors.get(k)!;
+}
+// Old versions carry no Java attributes: they predate the Java 17 work and were made for Java 8 and 11.
+const javaOfVersion = (v: ConnVersion) => (v.java.length ? v.java : [8, 11]);
+export const works = (v: ConnVersion, target: string) => (!v.minMule || cmpVersion(v.minMule, target) <= 0) && javaOfVersion(v).some((j) => javaOf(target).includes(j));
+export function whyNot(v: ConnVersion, target: string) {
+  if (v.minMule && cmpVersion(v.minMule, target) > 0) return `needs Mule ${v.minMule}`;
+  if (!javaOfVersion(v).some((j) => javaOf(target).includes(j))) return `not certified on Java ${javaOf(target).join(' or ')}`;
+  return '';
+}
+// The lowest and the newest version that work on the target; the lowest is the smallest step from what's in use.
+export function verdict(c: Connector, current: string, target: string) {
+  const ok = c.versions.filter((v) => works(v, target));
+  const now = c.versions.find((v) => v.version === current);
+  const lowest = [...ok].sort((a, b) => cmpVersion(a.version, b.version)).find((v) => !current || cmpVersion(v.version, current) >= 0) ?? ok[ok.length - 1];
+  return { current: now ?? null, fine: now ? works(now, target) : null, why: now ? whyNot(now, target) : current ? `${current} isn't in Exchange` : '', lowest: lowest?.version ?? '', newest: ok[0]?.version ?? '' };
+}
+// Connectors and modules by name, for the search box: the latest version of each.
+export async function searchConnectors(q: string) {
+  type H = { groupId: string; assetId: string; name: string; version: string };
+  const query = `{ assets(searchTerm: ${JSON.stringify(q)}, types: ["extension"], latestVersionsOnly: true, limit: 40, offset: 0) { groupId assetId name version } }`;
+  const [pub, own] = await Promise.all([publicGraph(query), graph(query).catch(() => null)]);
+  if (pub.status >= 300 || !Array.isArray(pub.json?.data?.assets)) throw new Error(`Exchange didn't answer the search (${pub.status}).`);
+  const all: H[] = [...pub.json.data.assets, ...(Array.isArray(own?.json?.data?.assets) ? own!.json.data.assets : [])];
+  // API specs packaged as plugins (MuleSoft's examples, mule-plugin-*-api-spec) are "extension" assets too, not connectors.
+  return all.filter((h, i) => !h.assetId.startsWith('mule-plugin-') && all.findIndex((x) => x.groupId === h.groupId && x.assetId === h.assetId) === i);
+}
+// MUnit and the Maven plugins aren't in Exchange: MuleSoft's notes instead (Mule 4.9.0 release notes, read 2026-12-01).
+export const NOT_IN_EXCHANGE: Record<string, string> = {
+  'com.mulesoft.munit': 'MUnit isn\'t in Exchange. Mule 4.9.12 and later need MUnit 3.6.3 or later (Mule 4.9 release notes).',
+};
