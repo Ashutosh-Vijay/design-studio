@@ -316,7 +316,10 @@ jobs:
           export GIT_SSH_COMMAND="ssh -i $RUNNER_TEMP/tap_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
           git clone git@github.com:Ashutosh-Vijay/homebrew-tap.git tap
           cd tap
+          # The cask itself lives in packaging/design-studio.rb; this fills in the version and the digests.
+          gh api "repos/${{ github.repository }}/contents/packaging/design-studio.rb?ref=$tag" --jq .content | base64 -d > Casks/design-studio.rb
           sed -i -E "s/^  version \".*\"/  version \"$version\"/; s/(arm: +)\"[0-9a-f]{64}\"/\1\"$arm\"/; s/(intel: +)\"[0-9a-f]{64}\"/\1\"$intel\"/" Casks/design-studio.rb
-          git diff --stat
+          git add Casks/design-studio.rb
+          git diff --cached --stat
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -am "design-studio $version" || exit 0
           git push
