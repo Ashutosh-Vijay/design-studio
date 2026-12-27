@@ -23,7 +23,7 @@ const REGIONS: [string, string][] = [['US', 'https://anypoint.mulesoft.com'], ['
 const REDIRECT = 'http://localhost:8765/callback';
 // Where secrets go, in the words of each system.
 const KEYCHAIN = /Windows/.test(navigator.userAgent) ? 'Windows Credential Manager' : /Mac/.test(navigator.userAgent) ? 'the macOS Keychain' : 'the system keyring';
-const ago = (t: number) => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`; };
+const ago = (t: number) => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : ((d) => (d === 1 ? 'yesterday' : `${d} days ago`))(Math.round(m / 1440)); };
 
 // What a notice says about dependencies that couldn't be fetched (fetched ones need no mention).
 // Lock while I edit (off by default): the first edit takes the branch's lock in Design Center, as Design Center

@@ -1,9 +1,9 @@
 // The Dashboard (PLAN 6.2): one organization's APIs at a glance, for the people who answer for them. Overview is
 // the estate in numbers (how much is governed, what conforms, what's running, what needs someone); APIs and assets
 // is the working table (who published what, each API's endpoints, what changed, its conformance report);
-// Deployments is what runs where; Health checks the URLs you choose; Activity is every publish. It only reads,
+// Environments is one grid of what runs and what's managed where, and which client apps have access; Health checks the URLs you choose; Activity is every publish. It only reads,
 // and each part shows what this account may see: a missing permission is said where it applies, not an error.
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { save as saveDialog, open as openDialog } from '@tauri-apps/plugin-dialog';
 import { listen } from '@tauri-apps/api/event';
@@ -12,7 +12,6 @@ import { downloadDir } from '@tauri-apps/api/path';
 import { Icons } from './components/Icons';
 import { Select } from './components/Popup';
 import { WindowControls, windowLabel } from './components/WindowControls';
-import { pickRandomLoader } from './components/Loaders';
 import { Modal, Spinner, btn, btnPrimary } from './App';
 import type { Me } from './SyncUI';
 import { cmpVersion } from './sync';
@@ -127,14 +126,14 @@ function NoAccessInline({ r, s, what }: { r: D.Reading; s: D.Section; what: stri
   );
 }
 
-// The first reading of an organization: the start screen's loaders (one of three, at random), and a bar that moves
+// The boxes of the access grid, filling in a wave while something is read.
+function Pips({ cols, rows = 1 }: { cols: number; rows?: number }) {
+  return <div aria-hidden className="grid gap-1 w-fit" style={{ gridTemplateColumns: `repeat(${cols}, auto)` }}>{Array.from({ length: cols * rows }, (_, i) => <i key={i} className="ds-pip" style={{ animationDelay: `${((i % cols) + Math.floor(i / cols)) * 120}ms` }} />)}</div>;
+}
+
+// The first reading of an organization: a small grid filling in, as the Environments grid will, and a bar that moves
 // through the reading's parts. A refresh never shows this: the last reading stays on screen behind "Refreshing…".
 function Reading({ step, org }: { step: string | null; org: string }) {
-  const Loader = useMemo(() => pickRandomLoader(), []);
-  const colors = useMemo(() => {
-    const css = (n: string, f: string) => getComputedStyle(document.documentElement).getPropertyValue(n).trim() || f;
-    return { accent: css('--accent', '#10b981'), fg: css('--content', '#f3efe6') };
-  }, []);
   // Where each part of the reading starts on the bar; within a part it creeps on, slower and slower.
   const floor = /Governance/.test(step ?? '') ? 45 : /Manager/.test(step ?? '') ? 65 : 5;
   const [p, setP] = useState(5);
@@ -143,7 +142,7 @@ function Reading({ step, org }: { step: string | null; org: string }) {
   return (
     <div className="relative flex-1 flex flex-col items-center justify-center overflow-hidden">
       <div className="absolute inset-0 pointer-events-none" style={{ background: 'radial-gradient(1000px 700px at 50% 45%, color-mix(in oklch, var(--content) 3%, transparent), transparent 70%), radial-gradient(600px 400px at 50% 110%, color-mix(in oklch, var(--accent) 6%, transparent), transparent 70%)' }} />
-      <div className="relative" style={{ width: 200, height: 200 }}><Loader accent={colors.accent} fg={colors.fg} size={200} /></div>
+      <div className="relative"><Pips cols={8} rows={5} /></div>
       <div className="relative mt-6 text-[15px] font-semibold text-content">Reading {org || 'the organization'}</div>
       <div className="relative mt-1 h-5 text-[12.5px] text-content-faint">{step ?? 'Reading…'}</div>
       <div className="relative mt-5 w-72 h-1.5 rounded-full bg-surface-2 overflow-hidden">
@@ -215,6 +214,8 @@ export function DashboardScreen({ onClose, onConnect, openRoot, openName, onOpen
     const alive = () => mine === run.current, bump = () => { if (alive()) setTick((n) => n + 1); };
     // Publishers and endpoint counts, behind the reading. Leaving the screen stops it, so it starts again here.
     const background = async (r: D.Reading) => {
+      // Who has access takes the longest (one request per API instance), so it starts now rather than when that view opens.
+      if (r.access.apimanager === 'ok') D.readContracts(r, r.instances, () => {}, alive);
       await D.details(r.apis, bump, alive);
       if (r.access.exchange !== 'ok') return;
       setCounting(true); await D.countAll(r.apis, bump, alive, AUTO_COUNT); if (alive()) setCounting(false);
@@ -233,6 +234,8 @@ export function DashboardScreen({ onClose, onConnect, openRoot, openName, onOpen
         if (b.counts !== undefined && a.counts === undefined) a.counts = b.counts;
         if (b.versions && !a.versions) { a.versions = b.versions; a.by = b.by || a.by; }
       }
+      // The last contracts stay on screen until they've been read again.
+      if (kept) r.contracts = new Map(kept.contracts);
       lastReading.set(o.id, r);
       setReading(r); setStep(null);
       setOpen((a) => a && (r.apis.find((x) => x.groupId === a.groupId && x.assetId === a.assetId) ?? null));
@@ -317,12 +320,11 @@ export function DashboardScreen({ onClose, onConnect, openRoot, openName, onOpen
         ) : !reading || !s ? <Reading step={step} org={org?.name ?? ''} />
         : <>
           <div className="h-10 shrink-0 flex items-center gap-1 px-4 border-b border-line bg-surface">
-            {([['overview', 'Overview'], ['apis', 'APIs and assets'], ['deployments', 'Deployments'], ['health', 'Health'], ['activity', 'Activity'], ['upgrade', 'Upgrade check']] as const).map(([id, label]) => (
+            {([['overview', 'Overview'], ['apis', 'APIs and assets'], ['deployments', 'Environments'], ['health', 'Health'], ['activity', 'Activity'], ['upgrade', 'Upgrade check']] as const).map(([id, label]) => (
               <button key={id} onClick={() => setTab(id)} aria-pressed={tab === id}
                 className={`relative h-10 px-3 text-[12.5px] ${tab === id ? 'text-content font-semibold' : 'text-content-muted hover:text-content'}`}>
                 {label}
                 {id === 'apis' && reading.access.exchange === 'ok' && <span className="ml-1.5 text-[11px] font-normal text-content-faint">{reading.apis.length}</span>}
-                {id === 'deployments' && reading.access.runtime === 'ok' && reading.apps.length > 0 && <span className="ml-1.5 text-[11px] font-normal text-content-faint">{reading.apps.length}</span>}
                 {tab === id && <span className="absolute left-2 right-2 bottom-0 h-0.5 bg-accent rounded-sm" />}
               </button>
             ))}
@@ -331,7 +333,6 @@ export function DashboardScreen({ onClose, onConnect, openRoot, openName, onOpen
             {tab === 'apis' && reading.apis.length > 0 && <button className={btn} onClick={() => exportCsv('apis', D.csv(rows), rows.length)} title="The rows as they're filtered and sorted now, as a CSV file">Export CSV…</button>}
             {tab === 'apis' && reading.access.exchange === 'ok' && <button className={btn} onClick={() => setExporting(true)} title="Every endpoint of the APIs you choose, as an Excel file">Export endpoints…</button>}
             {exporting && <EndpointExport r={reading} onClose={() => setExporting(false)} />}
-            {tab === 'deployments' && reading.apps.length > 0 && <button className={btn} onClick={() => exportCsv('apps', D.csvApps(reading.apps), reading.apps.length)} title="Every app in every environment, as a CSV file">Export CSV…</button>}
           </div>
           {(missing.length > 0 || reading.notes.length > 0) && (
             <div className="shrink-0 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 px-4 py-2 border-b border-warn-border bg-warn-tint text-[12px] text-content-secondary select-text">
@@ -408,7 +409,7 @@ export function DashboardScreen({ onClose, onConnect, openRoot, openName, onOpen
             </div>
           ))}
 
-          {tab === 'deployments' && <Deployments r={reading} onOpen={openApi} />}
+          {tab === 'deployments' && <Environments r={reading} onOpen={openApi} onExport={exportCsv} />}
           {tab === 'health' && <Health r={reading} />}
           {tab === 'upgrade' && <Upgrade onNote={setNote} />}
           {tab === 'activity' && (reading.access.exchange !== 'ok' ? <NoAccess r={reading} s="exchange" what="what's been published in Exchange" /> : <Activity r={reading} onOpen={openApi} />)}
@@ -1106,6 +1107,7 @@ function Detail({ a, r, me, openRoot, openName, onOpenProject, onClose }: { a: D
               ))}
             </div>
           )))}
+        {r.access.apimanager === 'ok' && a.managed.length > 0 && <Clients r={r} instances={r.instances.filter((i) => i.assetId === a.assetId && i.groupId === a.groupId)} title={label} />}
         {r.access.apimanager === 'ok' && <>
           <div className={label}>Managed in API Manager</div>
           {a.managed.length ? a.managed.map((m, i) => <div key={i} className="px-4 h-7 flex items-center gap-3 text-[12.5px]"><span>{m.env}</span><span className="font-mono text-[12px] text-content-muted">{m.version}</span><span className="ml-auto text-content-faint">{m.status}</span></div>)
@@ -1128,86 +1130,263 @@ function Detail({ a, r, me, openRoot, openName, onOpenProject, onClose }: { a: D
   );
 }
 
-// ---------- Deployments: which version runs where, and every app in every environment ----------
-function Deployments({ r, onOpen }: { r: D.Reading; onOpen: (a: D.Api) => void }) {
-  const [env, setEnv] = useState('all');
+// ---------- Environments: one grid. APIs down, environments across: what runs, what's managed, who has access ----------
+const ENV_LOOK: Record<D.EnvState, { box: string; tone: 'ok' | 'err' | 'warn' | 'faint'; label: string }> = {
+  up: { box: 'bg-ok-tint text-content', tone: 'ok', label: 'Running' },
+  down: { box: 'bg-err-tint text-content', tone: 'err', label: 'Not running' },
+  quiet: { box: 'bg-warn-tint text-content', tone: 'warn', label: "Running, but API Manager hasn't heard from it" },
+  loose: { box: 'bg-warn-tint text-content', tone: 'warn', label: 'Running, not in API Manager' },
+  idle: { box: 'border border-dashed border-line text-content-faint', tone: 'faint', label: 'In API Manager, no app there' },
+  none: { box: '', tone: 'faint', label: 'Nothing there' },
+};
+// Without Runtime Manager, all that's known is what API Manager says of its own instances.
+const lookOf = (st: D.EnvState, r: D.Reading) => (r.access.runtime === 'ok' ? ENV_LOOK[st] : { ...ENV_LOOK[st], label: st === 'up' ? 'Active in API Manager' : st === 'idle' ? 'In API Manager, not active' : ENV_LOOK[st].label });
+const ACCESS_LOOK: Record<D.Contract['state'], { box: string; mark: string; label: string }> = {
+  approved: { box: 'bg-ok text-bg', mark: '✓', label: 'Has access' },
+  pending: { box: 'bg-warn text-bg', mark: '…', label: 'Waiting for approval' },
+  rejected: { box: 'bg-err text-bg', mark: '×', label: 'Rejected' },
+  revoked: { box: 'bg-err text-bg', mark: '×', label: 'Revoked' },
+};
+const PIP = 'shrink-0 w-[24px] h-[17px] rounded-[4px] inline-flex items-center justify-center text-[11px] font-semibold leading-none';
+
+// Memoised by the reading: the Dashboard renders on every count it reads in the background, and this grid can be thousands of boxes.
+const Environments = memo(function Environments({ r, onOpen, onExport }: { r: D.Reading; onOpen: (a: D.Api) => void; onExport: (name: string, text: string, n: number) => void }) {
+  const [view, setView] = useState<'run' | 'access'>('run');
+  const [scope, setScope] = useState('all'); // all, :prod, :nonprod, or one environment's name
   const [q, setQ] = useState('');
-  if (r.access.runtime !== 'ok' && r.access.apimanager !== 'ok') return <NoAccess r={r} s="runtime" what="Runtime Manager's apps or API Manager's APIs" />;
-  const envs = r.environments.filter((e) => e.type !== 'design');
-  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
-  const match = (s: string) => words.every((w) => s.toLowerCase().includes(w));
-  const apps = r.apps.filter((a) => (env === 'all' || (env === ':prod' ? a.production : env === ':nonprod' ? !a.production : a.env === env)) && match(`${a.name} ${a.runtime} ${a.status}`)).sort((a, b) => (a.health === 'down' ? 0 : 1) - (b.health === 'down' ? 0 : 1) || a.name.localeCompare(b.name));
-  // API Manager: one row per API, one column per environment: which version is managed there.
-  const byApi = new Map<string, { name: string; groupId: string; assetId: string; cells: Map<string, D.Instance[]> }>();
-  for (const i of r.instances) {
-    const k = `${i.groupId}/${i.assetId}`, row = byApi.get(k) ?? { name: i.name, groupId: i.groupId, assetId: i.assetId, cells: new Map() };
-    row.cells.set(i.env, [...(row.cells.get(i.env) ?? []), i]); byApi.set(k, row);
-  }
-  const matrix = [...byApi.values()].filter((x) => match(x.name)).sort((a, b) => a.name.localeCompare(b.name));
-  const card = 'rounded-lg border border-line bg-surface';
-  const th = 'sticky top-0 h-8 px-3 text-left font-medium text-[11.5px] text-content-faint bg-surface border-b border-line whitespace-nowrap';
-  const td = 'h-8 px-3 border-b border-line-subtle';
+  const [client, setClient] = useState('');
+  const [only, setOnly] = useState<D.EnvState | 'all'>('all');
+  const [sel, setSel] = useState<string | null>(null);
+  const [, setTick] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const mgr = r.access.apimanager === 'ok', rt = r.access.runtime === 'ok';
+  const [own, setOwn] = useState(() => D.savedLayers(r.org.id));
+  const grid = useRef<HTMLDivElement>(null), order = useRef<string[]>([]);
+  const rows = useMemo(() => D.envRows(r, own), [r, own]), envs = useMemo(() => D.envColumns(r), [r]), short = useMemo(() => D.shortEnvs(envs), [envs]);
+  const cols = envs.filter((e) => scope === 'all' || (scope === ':prod' ? e.production : scope === ':nonprod' ? !e.production : e.name === scope));
+  const instances = r.instances.filter((i) => cols.some((e) => e.name === i.env));
+  const read = instances.filter((i) => r.contractsRead.has(i.id)).length;
+
+  // The background read is usually well ahead by the time this view opens; this joins it and shows how far it is.
+  useEffect(() => {
+    if (view !== 'access' || !mgr || instances.every((i) => Array.isArray(r.contracts.get(i.id)) && r.contractsRead.has(i.id))) return;
+    let on = true, last = 0;
+    setLoading(true);
+    D.readContracts(r, instances, () => { if (on && Date.now() - last > 250) { last = Date.now(); setTick((n) => n + 1); } }, () => on)
+      .then(() => { if (on) { setLoading(false); setTick((n) => n + 1); } });
+    return () => { on = false; setLoading(false); };
+  }, [r, view, scope]);
+  // Esc closes the panel before it closes the Dashboard.
+  useEffect(() => {
+    if (!sel) return;
+    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); setSel(null); } };
+    window.addEventListener('keydown', k, true); return () => window.removeEventListener('keydown', k, true);
+  }, [sel]);
+  if (!mgr && !rt) return <NoAccess r={r} s="runtime" what="Runtime Manager's apps or API Manager's APIs" />;
+
+  const words = (s: string) => s.toLowerCase().split(/\s+/).filter(Boolean), match = (s: string, w: string[]) => w.every((x) => s.toLowerCase().includes(x));
+  const named = rows.filter((x) => cols.some((e) => x.cells.has(e.name)) && match(`${x.name} ${x.api?.name ?? ''}`, words(q)));
+  const count = (st: D.EnvState) => named.reduce((n, x) => n + cols.filter((e) => D.envState(x.cells.get(e.name), r) === st).length, 0);
+  const list = (view === 'run' ? named.filter((x) => only === 'all' || cols.some((e) => D.envState(x.cells.get(e.name), r) === only)) : named.filter((x) => cols.some((e) => x.cells.get(e.name)?.instances.length)));
+  const groups = D.LAYERS.map((name, n) => ({ name, rows: list.filter((x) => x.layer === n) })).filter((g) => g.rows.length);
+  const row = rows.find((x) => x.key === sel);
+
+  // Client apps: each with the environments it has any contract in, the busiest first.
+  const clients = (() => {
+    const m = new Map<string, { app: string; n: number; envs: Set<string> }>();
+    if (view === 'access') for (const i of instances) { const l = r.contracts.get(i.id); if (Array.isArray(l)) for (const c of l) { const x = m.get(c.app) ?? { app: c.app, n: 0, envs: new Set<string>() }; x.envs.add(i.env); if (c.state === 'approved') x.n++; m.set(c.app, x); } }
+    // While they're still being read, new ones only join at the end: a column never moves from under the pointer.
+    const l = [...m.values()].filter((c) => match(c.app, words(client)));
+    l.sort((a, b) => b.n - a.n || a.app.localeCompare(b.app));
+    if (!loading) order.current = l.map((c) => c.app);
+    else { for (const c of l) if (!order.current.includes(c.app)) order.current.push(c.app); l.sort((a, b) => order.current.indexOf(a.app) - order.current.indexOf(b.app)); }
+    return l;
+  })();
+  const accessOf = (x: D.EnvRow, env: string, app: string) => {
+    const here = x.cells.get(env)?.instances ?? [];
+    const got = here.flatMap((i) => { const l = r.contracts.get(i.id); return Array.isArray(l) ? l.filter((c) => c.app === app) : []; });
+    return { here: here.length > 0, unread: here.some((i) => !Array.isArray(r.contracts.get(i.id))), c: (['approved', 'pending', 'rejected', 'revoked'] as const).map((s) => got.find((c) => c.state === s)).find(Boolean) };
+  };
+
+  const chip = (on: boolean, label: ReactNode, pick: () => void, key?: string) => <button key={key} onClick={pick} aria-pressed={on} className={`h-6 px-2.5 rounded-md text-[12px] whitespace-nowrap ${on ? 'bg-surface-3 text-content font-medium' : 'text-content-muted hover:text-content'}`}>{label}</button>;
+  const seg = 'flex items-center gap-0.5 p-0.5 rounded-lg bg-surface-2 border border-line';
+  const box = 'flex items-center gap-1.5 h-7 w-[140px] min-[1100px]:w-[200px] px-2 rounded-md bg-surface-2 border border-line text-content-faint focus-within:border-accent-border';
+  const th = 'sticky top-0 z-10 px-2 py-2 text-left align-bottom font-normal bg-surface border-b border-line';
+  const first = 'sticky left-0 border-r border-line';
+  // Production starts after a line, so it's never mistaken for the environment beside it.
+  const edge = (e: D.Env, n: number) => (n > 0 && e.production && !cols[n - 1].production ? 'border-l border-l-line' : '');
   return (
-    <div className="flex-1 min-h-0 overflow-auto">
-      <div className="max-w-[1180px] mx-auto px-6 py-5 flex flex-col gap-4">
-        <div className="flex flex-wrap items-center gap-3">
-          <label className="flex items-center gap-1.5 h-7 w-[240px] px-2 rounded-md bg-surface-2 border border-line text-content-faint focus-within:border-accent-border">
-            <Icons.Search size={12} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Filter by name or status" aria-label="Filter" spellCheck={false} className="flex-1 min-w-0 bg-transparent outline-none text-[12px] text-content" />
-          </label>
-          <Select value={env} onChange={setEnv} className="h-7 min-w-[190px]" title="Which environments' apps to show" options={[
+    <div className="relative flex-1 min-h-0 flex">
+      <div className="flex-1 min-w-0 flex flex-col">
+        <div className="shrink-0 flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-2 border-b border-line-subtle">
+          {mgr && <span className={seg}>{chip(view === 'run', rt ? "What's running" : "What's managed", () => setView('run'))}{chip(view === 'access', 'Who has access', () => setView('access'))}</span>}
+          <label className={box}><Icons.Search size={12} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Filter APIs" aria-label="Filter APIs" spellCheck={false} className="flex-1 min-w-0 bg-transparent outline-none text-[12px] text-content" /></label>
+          {view === 'access' && <label className={box}><Icons.Search size={12} /><input value={client} onChange={(e) => setClient(e.target.value)} placeholder="Filter client apps" aria-label="Filter client apps" spellCheck={false} className="flex-1 min-w-0 bg-transparent outline-none text-[12px] text-content" /></label>}
+          <Select value={scope} onChange={setScope} className="h-7 min-w-[170px]" title="Which environments to show" options={[
             { value: 'all', label: 'Every environment' },
-            ...(envs.some((e) => e.production) ? [{ value: ':prod', label: 'Production only' }, { value: ':nonprod', label: 'Everything but production' }] : []),
+            ...(envs.some((e) => e.production) && envs.some((e) => !e.production) ? [{ value: ':prod', label: 'Production only' }, { value: ':nonprod', label: 'Everything but production' }] : []),
             ...envs.map((e) => ({ value: e.name, label: `${e.name}${e.production ? ' (production)' : ''}` })),
           ]} />
+          {view === 'run' && <span className={seg}>
+            {chip(only === 'all', 'All', () => setOnly('all'))}
+            {(['down', 'quiet', 'loose', 'idle'] as const).map((st) => [st, count(st)] as const).filter(([st, n]) => n > 0 || only === st).map(([st, n]) =>
+              chip(only === st, <span className="inline-flex items-center gap-1.5" title={lookOf(st, r).label}>{dot(ENV_LOOK[st].tone)}{{ down: 'Not running', quiet: 'Not reporting', loose: 'Not managed', idle: rt ? 'No app' : 'Not active' }[st]}<span className="text-content-faint tabular-nums">{n}</span></span>, () => setOnly(only === st ? 'all' : st), st))}
+          </span>}
+          <span className="flex-1" />
+          {loading && <span className="flex items-center gap-2 text-[12px] text-content-faint tabular-nums"><Pips cols={3} />Reading contracts, {read} of {instances.length}</span>}
+          {view === 'run'
+            ? list.length > 0 && <button className={btn} title="The rows as they're filtered now, as a CSV file" onClick={() => { const t = D.csvEnvs(list, cols); onExport('environments', t, t.split('\r\n').length - 2); }}>Export CSV…</button>
+            : clients.length > 0 && !loading && <button className={btn} title="Every contract in the environments shown, as a CSV file" onClick={() => { const t = D.csvAccess(r, list, cols); onExport('access', t, t.split('\r\n').length - 2); }}>Export CSV…</button>}
         </div>
+        {(!mgr || !rt) && <div className="shrink-0 px-4 py-2 border-b border-line-subtle"><NoAccessInline r={r} s={mgr ? 'runtime' : 'apimanager'} what={mgr ? 'the apps' : 'which version is managed where'} /></div>}
 
-        {r.access.apimanager === 'ok' ? (
-          <div className={card}>
-            <div className="h-9 flex items-center px-3.5 border-b border-line-subtle text-[12.5px] font-semibold">Which version is managed where<span className="ml-2 text-[11.5px] font-normal text-content-faint">API Manager</span></div>
-            {matrix.length ? (
-              <div className="overflow-auto"><table className="w-full text-[12.5px] border-separate border-spacing-0">
-                <thead><tr><th className={th}>API</th>{envs.map((e) => <th key={e.id} className={th}>{e.name}{e.production && <span className="ml-1.5 text-[10px] font-normal">(production)</span>}</th>)}</tr></thead>
-                <tbody>{matrix.map((x) => {
-                  const api = r.apis.find((a) => a.assetId === x.assetId && a.groupId === x.groupId);
-                  return (
-                    <tr key={`${x.groupId}/${x.assetId}`} onClick={() => api && onOpen(api)} className={api ? 'cursor-pointer hover:bg-[var(--hover-overlay)]' : ''}>
-                      <td className={`${td} font-medium`}>{x.name}</td>
-                      {envs.map((e) => <td key={e.id} className={td}>{(x.cells.get(e.name) ?? []).map((i) => (
-                        <span key={i.id} className="inline-flex items-center gap-1.5 mr-3 whitespace-nowrap" title={`${i.label || 'Instance'} ${i.id}${i.endpoint ? ' · ' + i.endpoint : ''}${api && cmpVersion(i.version, api.version) < 0 ? ` · linked to Exchange ${i.version}, latest is ${api.version}` : ''}`}>
-                          {dot(/^active$/i.test(i.status) ? 'ok' : /unregistered|inactive/i.test(i.status) ? 'warn' : 'faint')}<span className="font-mono text-[12px]">{i.version}</span>{i.label && <span className="text-content-faint">{i.label}</span>}
-                        </span>
-                      ))}{!(x.cells.get(e.name) ?? []).length && <span className="text-content-ghost">None</span>}</td>)}
-                    </tr>
-                  );
-                })}</tbody>
-              </table></div>
-            ) : <div className="px-3.5 py-4 text-[12.5px] text-content-faint">{q ? 'Nothing matches.' : 'No API is managed in API Manager in any environment yet.'}</div>}
-          </div>
-        ) : <NoAccessInline r={r} s="apimanager" what="which version is managed where" />}
-
-        {r.access.runtime === 'ok' ? (
-          <div className={card}>
-            <div className="h-9 flex items-center px-3.5 border-b border-line-subtle text-[12.5px] font-semibold">Apps<span className="ml-2 text-[11.5px] font-normal text-content-faint">Runtime Manager · {apps.length} shown</span></div>
-            {apps.length ? (
-              <div className="overflow-auto"><table className="w-full text-[12.5px] border-separate border-spacing-0">
-                <thead><tr>{['Name', 'Environment', 'Runtime', 'Status', 'Mule version', 'Last changed'].map((h) => <th key={h} className={th}>{h}</th>)}</tr></thead>
-                <tbody>{apps.map((a) => (
-                  <tr key={`${a.env}/${a.name}`}>
-                    <td className={`${td} font-medium`}>{a.name}</td>
-                    <td className={`${td} text-content-muted`}>{a.env}{a.production && <span className="ml-1.5 text-[10.5px] px-1.5 py-px rounded border border-line">Production</span>}</td>
-                    <td className={`${td} text-content-muted`}>{a.runtime}</td>
-                    <td className={td}><span className={`inline-flex items-center gap-1.5 ${a.health === 'up' ? 'text-ok' : a.health === 'down' ? 'text-err' : 'text-content-muted'}`}>{dot(a.health === 'up' ? 'ok' : a.health === 'down' ? 'err' : 'faint')}{a.status || 'unknown'}</span></td>
-                    <td className={`${td} font-mono text-[12px] text-content-muted`}>{a.mule}</td>
-                    <td className={`${td} text-content-muted`}>{when(a.updated, r.at)}</td>
-                  </tr>
-                ))}</tbody>
-              </table></div>
-            ) : <div className="px-3.5 py-4 text-[12.5px] text-content-faint">{q || env !== 'all' ? 'Nothing matches.' : 'No apps are deployed in any environment yet.'}</div>}
-          </div>
-        ) : <NoAccessInline r={r} s="runtime" what="the apps" />}
+        <div ref={grid} className="flex-1 min-h-0 overflow-auto">
+          {view === 'access' && r.contractsDenied ? <NoContracts org={r.org.name} />
+            : view === 'access' && !clients.length && loading ? <div className="h-full flex flex-col items-center justify-center gap-4"><Pips cols={8} rows={5} /><div className="text-[12.5px] text-content-faint tabular-nums" role="status">Reading who has access, {read} of {instances.length}</div></div>
+            : view === 'access' && !clients.length ? <div className="p-8 text-center text-[12.5px] text-content-faint">{client ? 'No client app matches.' : 'No client app has a contract on these APIs.'}</div>
+            : !list.length ? <div className="p-8 text-center text-[12.5px] text-content-faint">{q || only !== 'all' || scope !== 'all' ? 'Nothing matches.' : 'Nothing is deployed or managed in any environment yet.'}</div>
+            : <table className={`text-[12.5px] border-separate border-spacing-0 ${view === 'run' ? 'w-full' : ''}`}>
+              <thead>
+                <tr>
+                  <th className={`${th} ${first} !z-20 !px-4 min-w-[230px] text-[11.5px] text-content-faint`}>{list.length} {list.length === 1 ? 'API' : 'APIs'}</th>
+                  {view === 'run' ? cols.map((e, n) => {
+                    const st = list.map((x) => D.envState(x.cells.get(e.name), r)), up = st.filter((s) => s === 'up' || s === 'quiet' || s === 'loose').length, down = st.filter((s) => s === 'down').length;
+                    return <th key={e.id} className={`${th} ${edge(e, n)} min-w-[108px]`}>
+                      <div className="font-semibold text-[12.5px] whitespace-nowrap">{e.name}</div>
+                      <div className="text-[11px] text-content-faint whitespace-nowrap">{e.production ? 'Production, ' : ''}{rt ? `${up} running` : `${up} active`}{down > 0 && <span className="text-err">, {down} not</span>}</div>
+                    </th>;
+                  }) : clients.map((c) => (
+                    <th key={c.app} className={`${th} border-r border-r-line-subtle`}>
+                      <div className="font-semibold text-[12px] leading-[15px] max-w-[190px] min-w-[128px] line-clamp-3" title={c.app}>{c.app.replace(/_/g, ' ')}</div>
+                      <div className="text-[11px] text-content-faint tabular-nums">{c.n} approved</div>
+                      <div className="mt-1 flex gap-1">{cols.filter((e) => c.envs.has(e.name)).map((e) => <span key={e.id} title={e.name} className="w-[24px] text-center font-mono text-[10px] text-content-faint">{short.get(e.name)}</span>)}</div>
+                    </th>
+                  ))}
+                  {view === 'access' && <th className={`${th} w-full`} />}
+                </tr>
+              </thead>
+              <tbody>{groups.map((g) => (
+                <Fragment key={g.name}>
+                  {(groups.length > 1 || g.name !== 'Other') && <tr><th scope="rowgroup" colSpan={99} className="text-left pt-3.5 pb-1 border-b border-line-subtle"><span className="sticky left-4 text-[10.5px] font-semibold uppercase tracking-[0.5px] text-content-faint">{g.name}<span className="ml-1.5 font-normal tabular-nums">{g.rows.length}</span></span></th></tr>}
+                  {g.rows.map((x, rn) => {
+                    const on = sel === x.key, td = `border-b border-line-subtle ${on ? 'bg-surface-2' : 'bg-bg group-hover:bg-surface'}`;
+                    return (
+                      <tr key={x.key} onClick={() => setSel(on ? null : x.key)} className="group cursor-pointer">
+                        <th scope="row" className={`${td} ${first} z-[5] p-0 text-left`}><button aria-expanded={on} className={`h-8 w-full px-4 text-left font-medium whitespace-nowrap ${on ? 'text-accent' : ''}`}>{x.name}</button></th>
+                        {view === 'run' ? cols.map((e, n) => {
+                          const c = x.cells.get(e.name), st = D.envState(c, r), look = lookOf(st, r);
+                          return <td key={e.id} className={`${td} ${edge(e, n)} px-2`}>{c ? (
+                            <span title={`${x.name} in ${e.name}: ${look.label}${c.apps.map((a) => `\n${a.name}: ${a.status || 'unknown'}${a.mule ? `, Mule ${a.mule}` : ''}`).join('')}${c.instances.map((i) => `\nAPI Manager: version ${i.version}, ${i.status || 'unknown'}`).join('')}`}
+                              className={`flex items-center gap-1.5 h-[22px] px-2 rounded-[5px] whitespace-nowrap ${look.box}`}>
+                              {dot(look.tone)}<span className={c.instances.length || !mgr ? 'font-mono text-[11.5px]' : 'text-[11.5px]'}>{c.instances.length ? [...new Set(c.instances.map((i) => i.version))].join(', ') : mgr ? 'not managed' : c.apps[0]?.mule}</span>
+                              {(st === 'down' || st === 'quiet') && <span className={`text-[10.5px] ${st === 'down' ? 'text-err' : 'text-warn'}`}>{st === 'down' ? (c.apps.some((x) => /disconnected/.test(x.status)) ? 'server off' : 'stopped') : 'silent'}</span>}
+                              {Math.max(c.apps.length, c.instances.length) > 1 && <span className="ml-auto text-[10.5px] text-content-faint">×{Math.max(c.apps.length, c.instances.length)}</span>}
+                            </span>
+                          ) : <span title={`Not in ${e.name}`} className="block pl-2 text-content-ghost">·</span>}</td>;
+                        }) : clients.map((c) => (
+                          <td key={c.app} className={`${td} border-r border-r-line-subtle px-2`}><span className="flex gap-1">{cols.filter((e) => c.envs.has(e.name)).map((e) => {
+                            const a = accessOf(x, e.name, c.app), l = a.c && ACCESS_LOOK[a.c.state];
+                            if (a.unread && loading) return <i key={e.id} title={`${e.name}: reading`} className="ds-pip" style={{ animationDelay: `${-((rn + cols.indexOf(e)) % 12) * 120}ms` }} />;
+                            const say = !a.here ? `Not in ${e.name}` : l ? l.label : a.unread ? 'Not read' : 'No access';
+                            return <span key={e.id} title={`${c.app}\n${x.name} in ${e.name}: ${say}`} aria-label={`${e.name}: ${say}`} className={`${PIP} ${l ? l.box : !a.here ? 'text-content-ghost' : 'border border-line text-content-faint'}`}>{l ? l.mark : !a.here ? '·' : a.unread ? '?' : ''}</span>;
+                          })}</span></td>
+                        ))}
+                        {view === 'access' && <td className={td} />}
+                      </tr>
+                    );
+                  })}
+                </Fragment>
+              ))}</tbody>
+            </table>}
+        </div>
+        <div className="shrink-0 flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-1.5 border-t border-line-subtle bg-surface text-[11.5px] text-content-muted">
+          {view === 'run' ? <>
+            {(['up', 'down', 'quiet', 'loose', 'idle'] as const).filter((st) => st === 'up' || count(st) > 0).map((st) => <span key={st} className="inline-flex items-center gap-1.5"><span className={`w-[18px] h-[13px] rounded-[3px] inline-flex items-center justify-center ${ENV_LOOK[st].box}`}>{dot(ENV_LOOK[st].tone)}</span>{lookOf(st, r).label}</span>)}
+            {mgr && <span className="ml-auto text-content-faint">The number is the version in API Manager</span>}
+          </> : <>
+            {(['approved', 'pending', 'revoked'] as const).map((s) => <span key={s} className="inline-flex items-center gap-1.5"><span className={`${PIP} !w-[18px] !h-[13px] !text-[9px] ${ACCESS_LOOK[s].box}`}>{ACCESS_LOOK[s].mark}</span>{s === 'revoked' ? 'Revoked or rejected' : ACCESS_LOOK[s].label}</span>)}
+            <span className="inline-flex items-center gap-1.5"><span className={`${PIP} !w-[18px] !h-[13px] border border-line`} />No access</span>
+            <span className="inline-flex items-center gap-1.5"><span className="text-content-ghost">·</span>Not in that environment</span>
+          </>}
+        </div>
       </div>
+      {row && <EnvPanel key={row.key} x={row} r={r} envs={envs} onOpen={onOpen} onClose={() => setSel(null)} onLayer={(n) => {
+        const next = { ...own }; if (n === null) delete next[row.key]; else next[row.key] = n;
+        setOwn(next); D.saveLayers(r.org.id, next);
+        setTimeout(() => grid.current?.querySelector('[aria-expanded=true]')?.scrollIntoView({ block: 'center' }), 50); // follow it to its new group
+      }} />}
     </div>
   );
+}, (a, b) => a.r === b.r);
+const NoContracts = ({ org }: { org: string }) => {
+  const [done, setDone] = useState(false);
+  return (
+    <div className="p-8 text-center text-[12.5px] text-content-muted">
+      <div>Your account can't see contracts in <b className="font-medium text-content">{org}</b>. Ask for the <b className="font-medium text-content">View Contracts</b> permission in each environment.</div>
+      <button className={`${btn} mt-3`} onClick={() => navigator.clipboard.writeText(`Hi, could you give my Anypoint account the View Contracts permission in ${org}'s environments? It's granted in Access Management, under Users, my user, Add permissions. I need it to see which client apps use each API in Design Studio's dashboard. Thanks!`).then(() => { setDone(true); setTimeout(() => setDone(false), 2200); }, () => {})}>{done ? 'Copied' : 'Copy request for your admin'}</button>
+    </div>
+  );
+};
+
+// One API across its environments: the app, its API Manager instance, and who uses it.
+function EnvPanel({ x, r, envs, onOpen, onClose, onLayer }: { x: D.EnvRow; r: D.Reading; envs: D.Env[]; onOpen: (a: D.Api) => void; onClose: () => void; onLayer: (n: number | null) => void }) {
+  const title = 'px-4 pt-4 pb-1.5 text-[10.5px] font-semibold uppercase tracking-[0.5px] text-content-faint';
+  // In a narrow window (a VS Code tab) it lies over the grid instead of squeezing it.
+  return (
+    <aside aria-label={`${x.name} details`} className="absolute inset-y-0 right-0 z-30 shadow-[var(--shadow)] min-[1100px]:static min-[1100px]:shadow-none w-[380px] shrink-0 border-l border-line bg-surface flex flex-col min-h-0">
+      <div className="shrink-0 flex items-center gap-2 px-4 h-11 border-b border-line">
+        <span className="flex-1 min-w-0 truncate text-[13px] font-semibold select-text" title={x.name}>{x.name}</span>
+        {x.api && <button className={btn} onClick={() => onOpen(x.api!)} title="Its endpoints, versions and governance, in APIs and assets">Open API</button>}
+        <button aria-label="Close" onClick={onClose} className="p-1 flex text-content-muted hover:text-content"><Icons.X size={14} /></button>
+      </div>
+      <div className="flex-1 min-h-0 overflow-auto pb-5">
+        <div className="flex items-center gap-3 px-4 pt-3 text-[12.5px]">
+          <span className="text-content-muted">Layer</span>
+          <Select value={x.layer === x.auto ? 'auto' : String(x.layer)} onChange={(v) => onLayer(v === 'auto' ? null : +v)} className="h-7 flex-1"
+            title="Which group this API is listed in. Kept on this computer. To set it for everyone, tag the API in Exchange (eapi, papi or sapi)."
+            options={[{ value: 'auto', label: `Automatic (${D.LAYERS[x.auto]})` }, ...D.LAYERS.map((l, n) => ({ value: String(n), label: l })).filter((_, n) => n !== x.auto)]} />
+        </div>
+        {r.access.apimanager === 'ok' && <Clients r={r} instances={[...x.cells.values()].flatMap((c) => c.instances)} title={title} />}
+        <div className={title}>In each environment</div>
+        {envs.filter((e) => x.cells.has(e.name)).map((e) => {
+          const c = x.cells.get(e.name)!, look = lookOf(D.envState(c, r), r);
+          return (
+            <div key={e.id} className="px-4 py-2.5 border-t border-line-subtle first:border-t-0 text-[12.5px]">
+              <div className="flex items-center gap-2">{dot(look.tone)}<b className="font-semibold">{e.name}</b>{e.production && <span className="text-[10.5px] px-1.5 py-px rounded border border-line text-content-muted">Production</span>}<span className="ml-auto text-right text-[12px] text-content-muted">{look.label}</span></div>
+              {c.apps.map((a) => <div key={a.name} className="mt-1 pl-3.5 text-[12px] text-content-muted select-text"><span className="text-content-secondary">{a.name}</span> {a.status || 'unknown'}<div className="text-content-faint">{[a.runtime, a.mule && `Mule ${a.mule}`, a.updated && `changed ${when(a.updated, r.at).replace(/^./, (s) => s.toLowerCase())}`].filter(Boolean).join(', ')}</div></div>)}
+              {c.instances.map((i) => <div key={i.id} className="mt-1 pl-3.5 text-[12px] text-content-muted select-text">API Manager <span className="font-mono text-[11.5px] text-content-secondary">{i.version}</span>{i.label && ` ${i.label}`}, {i.status || 'unknown'}<div className="text-content-faint break-all">ID {i.id}{i.endpoint && `, ${i.endpoint}`}</div></div>)}
+            </div>
+          );
+        })}
+      </div>
+    </aside>
+  );
+}
+
+// Who uses an API: each client app with a contract on it, and in which environments. Reads one API's contracts.
+function Clients({ r, instances, title }: { r: D.Reading; instances: D.Instance[]; title: string }) {
+  const [, setTick] = useState(0);
+  useEffect(() => { let on = true; D.readContracts(r, instances, () => { if (on) setTick((n) => n + 1); }, () => on); return () => { on = false; }; }, [r]);
+  const envs = D.envColumns(r).filter((e) => instances.some((i) => i.env === e.name)), short = D.shortEnvs(D.envColumns(r));
+  const left = instances.filter((i) => !r.contracts.has(i.id)).length, failed = instances.map((i) => [i.env, r.contracts.get(i.id)] as const).filter(([, c]) => typeof c === 'string');
+  const by = new Map<string, Map<string, D.Contract>>();
+  for (const i of instances) { const l = r.contracts.get(i.id); if (Array.isArray(l)) for (const c of l) { const m = by.get(c.app) ?? new Map<string, D.Contract>(); if (m.get(i.env)?.state !== 'approved') m.set(i.env, c); by.set(c.app, m); } }
+  return <>
+    <div className={title}>Who uses this API{by.size > 0 && ` (${by.size})`}</div>
+    {r.contractsDenied ? <NoContracts org={r.org.name} />
+      : !instances.length ? <div className="px-4 text-[12px] text-content-faint">It isn't in API Manager, so no client app has a contract on it.</div>
+      : <>
+        {[...by].sort((a, b) => a[0].localeCompare(b[0])).map(([app, m]) => (
+          <div key={app} className="px-4 min-h-7 py-1 flex items-center gap-3 text-[12.5px]">
+            <span className="flex-1 min-w-0 break-words select-text">{app}</span>
+            <span className="flex flex-wrap justify-end gap-1">{envs.filter((e) => m.has(e.name)).map((e) => { const c = m.get(e.name)!, l = ACCESS_LOOK[c.state];
+              return <span key={e.id} title={`${e.name}: ${l.label}${c.since ? `, ${when(c.since, r.at)}` : ''}${c.tier ? `, tier ${c.tier}` : ''}`} className={`px-1.5 h-[18px] inline-flex items-center rounded-[4px] font-mono text-[10.5px] ${c.state === 'approved' ? 'bg-ok-tint text-ok' : c.state === 'pending' ? 'bg-warn-tint text-warn' : 'bg-err-tint text-err line-through'}`}>{short.get(e.name)}</span>; })}</span>
+          </div>
+        ))}
+        {left > 0 ? <div className="px-4 flex items-center gap-2 text-[12px] text-content-faint"><Spinner />Reading contracts…</div> : !by.size && !failed.length && <div className="px-4 text-[12px] text-content-faint">No client app has a contract on it.</div>}
+        {failed.map(([e, why]) => <div key={e} className="px-4 text-[12px] text-content-muted">{e}: {why as string}</div>)}
+      </>}
+  </>;
 }
 
 // ---------- Health: Anypoint's own status, and a check of the URLs you choose, only when you press Check ----------

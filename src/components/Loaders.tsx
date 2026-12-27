@@ -184,11 +184,3 @@ export function RingsLoader({ accent, fg, size = 280 }: LoaderProps) {
     </svg>
   );
 }
-
-const ALL = [OrbitalLoader, PendulumLoader, RingsLoader] as const;
-
-/** Pick one of the three loaders at random. Stable for the lifetime of the
- *  component instance — call once per mount. */
-export function pickRandomLoader(): (typeof ALL)[number] {
-  return ALL[Math.floor(Math.random() * ALL.length)];
-}

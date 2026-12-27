@@ -12,7 +12,7 @@ import * as S from './sync';
 import * as G from './governance';
 import * as D from './dashdata';
 
-const ago = (t: number) => { const m = Math.round((Date.now() - t) / 60000); return !t ? '' : m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`; };
+const ago = (t: number) => { const m = Math.round((Date.now() - t) / 60000); return !t ? '' : m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : ((d) => (d === 1 ? 'yesterday' : `${d} days ago`))(Math.round(m / 1440)); };
 const status = () => invoke<Me | null>('anypoint_status').catch(() => null);
 const exchangeUrl = (me: Me | null, g: string, a: string) => `${me?.host ?? 'https://anypoint.mulesoft.com'}/exchange/${g}/${a}/`;
 const life = (s: string) => (

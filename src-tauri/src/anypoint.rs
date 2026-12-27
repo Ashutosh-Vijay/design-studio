@@ -435,6 +435,7 @@ fn denied(rules: &[String], method: &str, path: &str) -> Option<String> {
     else if path.starts_with("/designcenter/") { "designcenter" }
     else if path.starts_with("/exchange/") || path == GRAPH { "exchange" }
     else if path.starts_with("/governance/xapi/") || path.contains("/entitlements/apiGovernance") { "governance" }
+    else if path.starts_with("/apimanager/") && path.contains("/contracts") { "contracts" }
     else if path.starts_with("/apimanager/") { "apimanager" }
     else if ["/amc/", "/cloudhub/", "/hybrid/", "/armui/"].iter().any(|p| path.starts_with(p)) { "runtime" }
     else if path.starts_with("/accounts/api/organizations/") && path.contains("/environments") { "environments" }

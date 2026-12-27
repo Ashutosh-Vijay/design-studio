@@ -30,6 +30,7 @@ export type Api = {
   published: number; byId: string; by: string; // by: the publisher's name, once it's known
   gov: Gov; pass: number; fail: number; rulesets: number; urn: string | null; govAt: number;
   managed: { env: string; version: string; status: string }[];
+  tags?: string[]; // Exchange's tags and category values, in lower case
   versions?: Version[]; // every version (the Graph API gives them at once; otherwise read in the background)
   counts?: Counts | null; // endpoints and the rest, from the latest version's spec (null: couldn't be read)
 };
@@ -51,6 +52,8 @@ export type Reading = {
   profiles: Profile[]; apis: Api[];
   environments: Env[]; instances: Instance[]; apps: App[];
   notes: string[]; // anything else worth knowing, in plain words
+  contracts: Map<string, Contract[] | string>; contractsDenied?: boolean; // by API instance id (readContracts); a string says why it couldn't be read
+  contractsRead: Set<string>; contractsBusy: Map<string, Promise<void>>; // read since this reading, and being read now
 };
 
 const kindOf = (type: string): Api['kind'] => (/api$/.test(type) ? 'api' : type.includes('fragment') || type === 'oas-components' ? 'fragment' : 'other');
@@ -191,19 +194,20 @@ export async function read(org: { id: string; name: string }, step: (text: strin
   // API Manager manages APIs that Exchange didn't list: the same empty answer, so the same conclusion.
   if (access.exchange === 'ok' && !apis.length && instances.length) { access.exchange = 'denied'; why.exchange = 'Exchange listed nothing, though API Manager manages APIs here: this account most likely lacks the Exchange Viewer permission.'; }
 
-  const reading: Reading = { org, at: Date.now(), access, why, governance, limit, severity, profiles, apis, environments, instances, apps, notes };
+  const reading: Reading = { org, at: Date.now(), access, why, governance, limit, severity, profiles, apis, environments, instances, apps, notes, contracts: new Map(), contractsRead: new Set(), contractsBusy: new Map() };
   remember(reading);
   return reading;
 }
 
+const tagsOf = (a: { labels?: string[]; categories?: { value?: string[] | string }[] }) => [...(a.labels ?? []), ...(a.categories ?? []).flatMap((c) => c.value ?? [])].map((x) => String(x).toLowerCase());
 // Every version of every asset, newest first per asset, with the publisher's name: one query a page. Throws the
 // reply when Anypoint refuses, so the caller can tell "not allowed" from "the Graph API isn't answering".
 async function fromGraph(org: string, step: (t: string) => void): Promise<Api[]> {
-  type G = { groupId: string; assetId: string; version: string; versionGroup: string; name: string; type: string; status: string; createdDate: string; createdBy?: { userName?: string; firstName?: string; lastName?: string } };
+  type G = { groupId: string; assetId: string; version: string; versionGroup: string; name: string; type: string; status: string; createdDate: string; labels?: string[]; categories?: { value?: string[] | string }[]; createdBy?: { userName?: string; firstName?: string; lastName?: string } };
   const all: G[] = [];
   for (let offset = 0; offset < 20000; offset += 250) {
     // Development versions come only when every status is asked for by name (proven 2026-11-15).
-    const r = await graph(`{ assets(organizationIds: ["${org}"], latestVersionsOnly: false, isGenerated: false, status: [development, published, deprecated], limit: 250, offset: ${offset}) { groupId assetId version versionGroup name type status createdDate createdBy { userName firstName lastName } } }`);
+    const r = await graph(`{ assets(organizationIds: ["${org}"], latestVersionsOnly: false, isGenerated: false, status: [development, published, deprecated], limit: 250, offset: ${offset}) { groupId assetId version versionGroup name type status createdDate labels categories { value } createdBy { userName firstName lastName } } }`);
     if (r.status >= 300 || !Array.isArray(r.json?.data?.assets)) throw r;
     all.push(...r.json.data.assets.filter((a: G) => a.groupId === org));
     step(`Reading Exchange… ${all.length} versions`);
@@ -224,6 +228,7 @@ async function fromGraph(org: string, step: (t: string) => void): Promise<Api[]>
       groupId: latest.groupId, assetId: latest.assetId, name: latest.name || latest.assetId, type: latest.type ?? '', kind: kindOf(latest.type ?? ''),
       version: latest.version, versionGroup: latest.versionGroup ?? '', stable: latest.status !== 'development',
       published: Date.parse(latest.createdDate) || 0, byId: '', by: who(latest),
+      tags: tagsOf(latest),
       gov: 'none' as Gov, pass: 0, fail: 0, rulesets: 0, urn: null, govAt: 0, managed: [],
       versions: vs.map((v) => ({ version: v.version, status: v.status, created: Date.parse(v.createdDate) || 0, by: who(v) })),
     };
@@ -243,7 +248,7 @@ async function fromSearch(org: string, step: (t: string) => void, notes: string[
   return assets.map((a) => ({
     groupId: a.groupId, assetId: a.assetId, name: a.name || a.assetId, type: a.type ?? '', kind: kindOf(a.type ?? ''),
     version: a.version ?? '', versionGroup: a.versionGroup ?? '', stable: a.status !== 'development',
-    published: Date.parse(a.createdAt ?? a.createdDate ?? '') || 0, byId: a.createdById ?? '', by: '',
+    published: Date.parse(a.createdAt ?? a.createdDate ?? '') || 0, byId: a.createdById ?? '', by: '', tags: tagsOf(a),
     gov: 'none', pass: 0, fail: 0, rulesets: 0, urn: null, govAt: 0, managed: [],
   }));
 }
@@ -289,6 +294,135 @@ export async function details(apis: Api[], tick: () => void, alive: () => boolea
   }));
   for (const a of apis) { a.by = known.get(a.by) ?? a.by; for (const v of a.versions ?? []) v.by = known.get(v.by) ?? v.by; }
   tick();
+}
+
+// ---------- Environments: one row per API, what runs and what's managed in each environment, and who may call it ----------
+export type EnvCell = { apps: App[]; instances: Instance[] };
+export type EnvRow = { key: string; name: string; api?: Api; layer: number; auto: number; // auto: the layer without the person's own choice
+  cells: Map<string, EnvCell> };
+export const LAYERS = ['Experience', 'Process', 'System', 'Other'];
+// Which layer an API is in, for the grid's groups. Anypoint has no field for it, so: what the organization says in
+// Exchange (a tag or category: sapi, "System API", "Process layer"), then its name (orders-sapi, papi-orders,
+// orders-process-api; s-orders-api only where names start with x- or e-, p- and s-, so e-commerce-api isn't an
+// Experience API). An organization that doesn't work in layers (under half are recognised) gets one list, A to Z.
+function setLayers(rows: EnvRow[], own: Record<string, number>) {
+  const at = (m: RegExpExecArray | null) => (m ? [1, 2, 3].findIndex((n) => m[n]) : -1);
+  const starts = new Set(rows.map((x) => /^([exps])[-_]/i.exec(x.name)?.[1].toLowerCase())), letters = starts.has('p') && starts.has('s') && (starts.has('x') || starts.has('e'));
+  for (const x of rows) {
+    let n = -1;
+    for (const tag of x.api?.tags ?? []) if (n < 0) n = at(/^(?:(eapi|xapi|exp|experience)|(papi|prc|process)|(sapi|sys|system))s?(?:[-_ ]?(?:apis?|layer))?$/.exec(tag));
+    if (n < 0) n = at(/(?:^|[-_. ])(?:(eapi|xapi)|(papi)|(sapi))(?=$|[-_. ])/i.exec(x.name));
+    if (n < 0) n = at(/(?:^|[-_. ])(?:(exp|experience)|(prc|process)|(sys|system))[-_. ]?api(?=$|[-_. ])/i.exec(x.name));
+    if (n < 0 && letters) n = at(/^(?:([ex])|(p)|(s))[-_]/i.exec(x.name));
+    x.layer = n < 0 ? 3 : n;
+  }
+  if (rows.filter((x) => x.layer < 3).length * 2 < rows.length) for (const x of rows) x.layer = 3;
+  for (const x of rows) { x.auto = x.layer; x.layer = own[x.key] ?? x.auto; }
+}
+// The layers someone set by hand, per organization, on this computer.
+export const savedLayers = (org: string): Record<string, number> => { try { return JSON.parse(localStorage.getItem(`ads.dash.layers:${org}`) || '{}'); } catch { return {}; } };
+export const saveLayers = (org: string, l: Record<string, number>) => { try { localStorage.setItem(`ads.dash.layers:${org}`, JSON.stringify(l)); } catch { /* no storage: only for this session */ } };
+const ENV_WORD = /^(dev|development|sit|qa|uat|stg|stage|staging|test|tst|prod|prd|production|preprod|nonprod|sandbox|sbx)\d*$/;
+// Runtime Manager and API Manager don't name each other, so an app is matched to its API by name: as it is, then
+// without the environment it carries (orders-sapi-uat, dev-orders-sapi), then without a version (orders-sapi-v1).
+function appNames(name: string, env: string) {
+  const plain = name.toLowerCase().split(/[-_.\s]+/).filter(Boolean).join('-'), e = env.toLowerCase().split(/[-_.\s]+/).filter(Boolean).join('-');
+  let s = plain;
+  if (s.endsWith(`-${e}`)) s = s.slice(0, -e.length - 1); else if (s.startsWith(`${e}-`)) s = s.slice(e.length + 1);
+  const t = s.split('-');
+  while (t.length > 1 && ENV_WORD.test(t[t.length - 1])) t.pop();
+  while (t.length > 1 && ENV_WORD.test(t[0])) t.shift();
+  s = t.join('-');
+  return [plain, s, s.replace(/-v\d+$/, '')];
+}
+export function envRows(r: Reading, own: Record<string, number> = {}): EnvRow[] {
+  const rows = new Map<string, EnvRow>(), byName = new Map<string, EnvRow>();
+  const cellOf = (row: EnvRow, env: string) => { const c = row.cells.get(env) ?? { apps: [], instances: [] }; row.cells.set(env, c); return c; };
+  const norm = (s: string) => s.toLowerCase().split(/[-_.\s]+/).filter(Boolean).join('-');
+  for (const i of r.instances) {
+    const key = `${i.groupId}/${i.assetId}`;
+    let row = rows.get(key);
+    if (!row) {
+      row = { key, name: i.assetId || i.name, api: r.apis.find((a) => a.assetId === i.assetId && a.groupId === i.groupId), layer: 3, auto: 3, cells: new Map() };
+      rows.set(key, row);
+      for (const n of [norm(i.assetId), norm(i.name)]) if (n && !byName.has(n)) byName.set(n, row);
+    }
+    cellOf(row, i.env).instances.push(i);
+  }
+  for (const a of r.apps) {
+    const names = appNames(a.name, a.env);
+    let row = names.map((n) => byName.get(n)).find(Boolean);
+    if (!row) { // nothing in API Manager by that name: its own row, one for the app across its environments
+      row = { key: `app:${names[1]}`, name: names[1], layer: 3, auto: 3, cells: new Map(), api: r.apis.find((x) => x.kind === 'api' && names.includes(norm(x.assetId))) };
+      rows.set(row.key, row); byName.set(names[1], row);
+    }
+    cellOf(row, a.env).apps.push(a);
+  }
+  setLayers([...rows.values()], own);
+  return [...rows.values()].sort((a, b) => a.layer - b.layer || a.name.localeCompare(b.name));
+}
+// down: an app there isn't running. idle: managed, with no app there. loose: running, and not in API Manager.
+// quiet: running, but API Manager hasn't heard from it (Autodiscovery). none: nothing there.
+export type EnvState = 'up' | 'down' | 'idle' | 'loose' | 'quiet' | 'none';
+export function envState(c: EnvCell | undefined, r: Reading): EnvState {
+  if (!c) return 'none';
+  if (r.access.runtime !== 'ok') return c.instances.some((i) => /^active$/i.test(i.status)) ? 'up' : 'idle';
+  if (c.apps.some((a) => a.health === 'down')) return 'down';
+  if (!c.apps.length) return 'idle';
+  if (r.access.apimanager !== 'ok') return 'up';
+  return !c.instances.length ? 'loose' : c.instances.some((i) => /^active$/i.test(i.status)) ? 'up' : 'quiet';
+}
+// The environments that have something, in the order work moves through them, production last.
+export function envColumns(r: Reading): Env[] {
+  const rank = (e: Env) => { const n = e.name.toLowerCase(); const i = [/sandbox|sbx/, /dev/, /sit|test|tst/, /qa/, /uat/, /stg|stag|pre/, /prod|prd/].findIndex((x) => x.test(n)); return (e.production ? 100 : 0) + (i < 0 ? 3.5 : i); };
+  return r.environments.filter((e) => r.instances.some((i) => i.env === e.name) || r.apps.some((a) => a.env === e.name))
+    .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name, undefined, { numeric: true }));
+}
+// The shortest names that still tell the environments apart: D, S, U, U2, P1 … (the full name is in each tooltip).
+export function shortEnvs(envs: Env[]): Map<string, string> {
+  const at = (s: string, n: number) => { const m = /^(.*?)[-_ ]?(\d*)$/.exec(s)!; return m[1].replace(/[-_ ]+/g, '').slice(0, n).toUpperCase() + m[2]; };
+  return new Map(envs.map((e) => { let n = 1; while (n < 6 && envs.some((x) => x !== e && at(x.name, n) === at(e.name, n))) n++; return [e.name, at(e.name, n)]; }));
+}
+
+// Which client apps have a contract on an API instance. One request per instance, six at a time. The Dashboard reads
+// them all in the background once an organization is read; a view that needs some of them sooner calls this too, and
+// the two share the work: nothing is asked for twice. Kept with the reading.
+export type Contract = { app: string; state: 'approved' | 'pending' | 'rejected' | 'revoked'; since: number; tier: string };
+const BEST: Contract['state'][] = ['approved', 'pending', 'rejected', 'revoked'];
+export async function readContracts(r: Reading, instances: Instance[], tick: () => void, alive: () => boolean) {
+  const queue = instances.filter((i) => !r.contractsRead.has(i.id) || typeof r.contracts.get(i.id) === 'string');
+  await Promise.all(Array.from({ length: 6 }, async () => {
+    for (let i = queue.shift(); i && alive() && !r.contractsDenied; i = queue.shift()) {
+      if (!r.contractsRead.has(i.id) || typeof r.contracts.get(i.id) === 'string') {
+        let p = r.contractsBusy.get(i.id);
+        if (!p) { const id = i.id; p = contractsOf(r, i).finally(() => r.contractsBusy.delete(id)); r.contractsBusy.set(id, p); }
+        await p;
+      }
+      tick();
+    }
+  }));
+  tick();
+}
+async function contractsOf(r: Reading, i: Instance) {
+  const env = r.environments.find((e) => e.name === i.env)?.id, all: any[] = [];
+  let why = '';
+  for (let busy = 0; ;) {
+    const x = await get(`/apimanager/api/v1/organizations/${r.org.id}/environments/${env}/apis/${i.id}/contracts?limit=100&offset=${all.length}`);
+    if (x.status === 429 && busy++ < 4) { await new Promise((ok) => setTimeout(ok, 2000 * busy)); continue; } // too many at once: wait and go on
+    if (denied(x)) { r.contractsDenied = true; return; }
+    if (x.status >= 300 || !Array.isArray(x.json?.contracts)) { why = said('API Manager', x); break; }
+    all.push(...x.json.contracts);
+    if (!x.json.contracts.length || all.length >= (x.json.total ?? 0)) break;
+  }
+  // An old revoked contract can remain beside the live one: the best one counts.
+  const by = new Map<string, Contract>();
+  for (const c of all) {
+    const state = ({ APPROVED: 'approved', PENDING: 'pending', PENDING_APPROVAL: 'pending', REJECTED: 'rejected', REVOKED: 'revoked' } as Record<string, Contract['state']>)[String(c.status).toUpperCase()] ?? 'pending';
+    const app = c.application?.name ?? `Client app ${c.applicationId ?? ''}`.trim(), had = by.get(app);
+    if (!had || BEST.indexOf(state) < BEST.indexOf(had.state)) by.set(app, { app, state, since: Date.parse(c.approvedDate ?? c.audit?.created?.date ?? '') || 0, tier: c.tier?.name ?? '' });
+  }
+  r.contracts.set(i.id, why || [...by.values()].sort((a, b) => a.app.localeCompare(b.app)));
+  r.contractsRead.add(i.id);
 }
 
 // ---------- A published version's spec: downloaded once into the app's cache, read by AMF ----------
@@ -473,10 +607,19 @@ export function csv(apis: Api[]) {
     GOV_LABEL[a.gov], a.gov === 'none' ? '' : a.pass, a.gov === 'none' ? '' : a.fail, a.counts?.endpoints ?? '', a.counts?.operations ?? '', a.managed.map((m) => `${m.env} ${m.version}`.trim()).join('; ')]);
   return [head, ...rows].map((r) => r.map(cell).join(',')).join('\r\n') + '\r\n';
 }
-export function csvApps(apps: App[]) {
-  const head = ['Name', 'Environment', 'Production', 'Runtime', 'Status', 'Mule version', 'Last changed', 'URL'];
-  const rows = apps.map((a) => [a.name, a.env, a.production ? 'Yes' : 'No', a.runtime, a.status, a.mule, a.updated ? new Date(a.updated).toISOString().slice(0, 10) : '', a.url]);
-  return [head, ...rows].map((r) => r.map(cell).join(',')).join('\r\n') + '\r\n';
+export function csvEnvs(rows: EnvRow[], envs: Env[]) {
+  const head = ['API', 'Environment', 'Production', 'App', 'Status', 'Runtime', 'Mule version', 'Last changed', 'Managed version', 'API Manager status', 'Instance ID', 'Endpoint'];
+  const out = rows.flatMap((x) => envs.flatMap((e) => {
+    const c = x.cells.get(e.name); if (!c) return [];
+    return Array.from({ length: Math.max(c.apps.length, c.instances.length) }, (_, n) => { const a = c.apps[n], i = c.instances[n];
+      return [x.name, e.name, e.production ? 'Yes' : 'No', a?.name ?? '', a?.status ?? '', a?.runtime ?? '', a?.mule ?? '', a?.updated ? new Date(a.updated).toISOString().slice(0, 10) : '', i?.version ?? '', i?.status ?? '', i?.id ?? '', i?.endpoint || a?.url || '']; });
+  }));
+  return [head, ...out].map((r) => r.map(cell).join(',')).join('\r\n') + '\r\n';
+}
+export function csvAccess(r: Reading, rows: EnvRow[], envs: Env[]) {
+  const head = ['API', 'Environment', 'Production', 'Client app', 'Access', 'Since', 'SLA tier'];
+  const out = rows.flatMap((x) => envs.flatMap((e) => (x.cells.get(e.name)?.instances ?? []).flatMap((i) => { const l = r.contracts.get(i.id); return Array.isArray(l) ? l.map((c) => [x.name, e.name, e.production ? 'Yes' : 'No', c.app, c.state, c.since ? new Date(c.since).toISOString().slice(0, 10) : '', c.tier]) : []; })));
+  return [head, ...out].map((r) => r.map(cell).join(',')).join('\r\n') + '\r\n';
 }
 
 // ---------- Export: every endpoint of the chosen APIs, as an Excel workbook ----------

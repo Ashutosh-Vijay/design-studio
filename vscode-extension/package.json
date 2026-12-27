@@ -1260,8 +1260,8 @@
         "name": "designStudio_deployments",
         "toolReferenceName": "designStudio_deployments",
         "displayName": "Design Studio: Deployments",
-        "modelDescription": "What runs where (the Dashboard's Deployments): each environment, the apps in Runtime Manager with their status, runtime and Mule version, and the APIs managed in API Manager with their version, status and endpoint. Read only.",
-        "userDescription": "What runs where (the Dashboard's Deployments): each environment, the apps in Runtime Manager with their status, runtime and Mule version, and the APIs managed in API Manager with their version, status and endpoint.",
+        "modelDescription": "What runs where (the Dashboard's Environments): each environment, the apps in Runtime Manager with their status, runtime and Mule version, and the APIs managed in API Manager with their version, status and endpoint. Read only.",
+        "userDescription": "What runs where (the Dashboard's Environments): each environment, the apps in Runtime Manager with their status, runtime and Mule version, and the APIs managed in API Manager with their version, status and endpoint.",
         "canBeReferencedInPrompt": true,
         "icon": "$(symbol-structure)",
         "tags": [

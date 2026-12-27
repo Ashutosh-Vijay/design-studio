@@ -283,7 +283,7 @@ export const TOOLS: Tool[] = [
   { name: 'conformance_report', readOnly: true, description: "One governed API's API Governance report: each ruleset passed or failed, and each failing rule with its message and the place in the spec. Take the urn from org_dashboard.",
     props: { urn: str('The API\'s urn from org_dashboard') }, required: ['urn'],
     run: async (a) => D.report(String(a.urn)) },
-  { name: 'deployments', readOnly: true, description: "What runs where (the Dashboard's Deployments): each environment, the apps in Runtime Manager with their status, runtime and Mule version, and the APIs managed in API Manager with their version, status and endpoint. Read only.",
+  { name: 'deployments', readOnly: true, description: "What runs where (the Dashboard's Environments): each environment, the apps in Runtime Manager with their status, runtime and Mule version, and the APIs managed in API Manager with their version, status and endpoint. Read only.",
     props: { org_id: str('A business group id (default: the signed-in organization)'), environment: str('Only this environment, by name') },
     run: async (a) => {
       const me = await invoke<Me | null>('anypoint_status'); if (!me) throw new Error('Not signed in to Anypoint.');
