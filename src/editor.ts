@@ -255,7 +255,7 @@ const indentGuides = ViewPlugin.fromClass(class {
 }, { decorations: (v) => v.decorations });
 
 // Enter in YAML keeps the line's indent, one level deeper after a key that opens a block (key:, key: | or >),
-// and at the item's content after "- key: value". The YAML parser can't tell on a half-written line (the
+// and at the item's content after "- key: value" (after a plain "- value", under the dash, for the next one). The YAML parser can't tell on a half-written line (the
 // new key has no value yet), so it put the cursor at column 0.
 const yamlEnter = Prec.high(keymap.of([{ key: 'Enter', run: (v) => {
   const st = v.state;
@@ -263,7 +263,7 @@ const yamlEnter = Prec.high(keymap.of([{ key: 'Enter', run: (v) => {
   const tr = st.changeByRange((r) => {
     const line = st.doc.lineAt(r.from), before = line.text.slice(0, r.from - line.from);
     let ind = before.match(/^ */)![0].length;
-    const item = before.match(/^ *- +(?=\S)/); if (item) ind = item[0].length;
+    const item = before.match(/^ *- +(?=("[^"]*"|'[^']*'|[^\s"'{[#!&*|>-][^#]*?)\s*:(\s|$)|- |[|>])/); if (item) ind = item[0].length;
     if (/(^|[^:]):(\s*[|>][-+]?\d*)?\s*(#.*)?$/.test(before) && !/^\s*#/.test(before)) ind += 2;
     const after = st.doc.sliceString(r.to, line.to), skip = after.match(/^ */)![0].length;
     const insert = '\n' + ' '.repeat(ind);
@@ -299,6 +299,19 @@ export const shrinkSelection = (v: EditorView) => {
   return true;
 };
 
+// Tab with the cursor after text adds spaces there, up to the next indent stop (one space right after a list's
+// dash), as code editors do. In the indent, or with text selected, it falls through and indents the line.
+const tabSpaces = (v: EditorView) => {
+  const st = v.state;
+  const before = (r: { head: number }) => { const l = st.doc.lineAt(r.head); return l.text.slice(0, r.head - l.from); };
+  if (st.readOnly || st.selection.ranges.some((r) => !r.empty || !before(r).trim())) return false;
+  v.dispatch(st.update(st.changeByRange((r) => {
+    const b = before(r), n = /^\s*-$/.test(b) ? 1 : 2 - b.length % 2;
+    return { changes: { from: r.head, insert: ' '.repeat(n) }, range: EditorSelection.cursor(r.head + n) };
+  }), { scrollIntoView: true, userEvent: 'input' }));
+  return true;
+};
+
 // Everything except the per-file language and the app's own listeners.
 export function baseExtensions(): Extension[] {
   return [
@@ -309,7 +322,7 @@ export function baseExtensions(): Extension[] {
     EditorView.editorAttributes.compute(['selection'], (st) => ({ class: st.selection.ranges.some((r) => !r.empty) ? 'cm-has-selection' : '' })),
     indentUnit.of('  '), EditorState.tabSize.of(2),
     syntaxHighlighting(highlight), theme, findWidget, conflictPlugin, usesField, indentGuides,
-    keymap.of([{ key: 'Mod-h', run: openReplace }, { key: 'Mod-Shift-ArrowRight', run: growSelection }, { key: 'Mod-Shift-ArrowLeft', run: shrinkSelection }, ...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...foldKeymap, indentWithTab]),
+    keymap.of([{ key: 'Mod-h', run: openReplace }, { key: 'Mod-Shift-ArrowRight', run: growSelection }, { key: 'Mod-Shift-ArrowLeft', run: shrinkSelection }, ...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...foldKeymap, { key: 'Tab', run: tabSpaces }, indentWithTab]),
   ];
 }
 
