@@ -161,7 +161,7 @@ jobs:
         run: |
           # The public per-region Connected Apps, so a fresh install signs in even if GitHub is unreachable
           # at first start. The repo only keeps an empty copy.
-          curl -fsSL https://raw.githubusercontent.com/Ashutosh-Vijay/design-studio-auth/main/clients.json -o src-tauri/clients.json
+          curl -fsSL --retry 6 --retry-all-errors --retry-delay 10 https://raw.githubusercontent.com/Ashutosh-Vijay/design-studio-auth/main/clients.json -o src-tauri/clients.json
           node -e "const c=require('./src-tauri/clients.json'); if(!c.regions) process.exit(1); console.log('regions:', Object.keys(c.regions).join(', '))"
 
       # Versions, notes and changelog agree with the tag (docs/RELEASING.md), and the release text comes from src/releases.json.
@@ -189,6 +189,15 @@ jobs:
           prerelease: false
           updaterJsonPreferNsis: true
           args: --target ${{ matrix.target }} ${{ runner.os == 'Linux' && '--verbose' || '' }}
+
+      # Ad-hoc signed ("signingIdentity": "-"): Apple Silicon refuses code with a broken or partial signature, so
+      # the job fails (and the release stays a draft) rather than ship one.
+      - name: Verify the macOS app's signature
+        if: runner.os == 'macOS' && env.DESKTOP == 'true'
+        shell: bash
+        run: |
+          app=$(find src-tauri/target/${{ matrix.target }}/release/bundle/macos -maxdepth 1 -name '*.app' | head -1)
+          codesign --verify --deep --strict --verbose=2 "$app"
 
       - name: Zip the Windows installer (for proxies that block .exe)
         if: matrix.platform == 'windows-latest' && env.DESKTOP == 'true'
@@ -248,14 +257,26 @@ jobs:
   publish:
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write # Trusted Publishing: GitHub vouches for this workflow, so no token is stored
     steps:
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      # The Marketplace stops taking tokens like VSCE_PAT on 27 January 2027. Trusted Publishing replaces it: a policy
+      # on the publisher's page names this repository and release.yml. Until that exists, the token is the fallback.
       - name: Publish the extension to the Marketplace
         run: |
-          if [ -z "$VSCE_PAT" ]; then echo "::notice::VSCE_PAT isn't set, so the .vsix wasn't published to the Marketplace."; exit 0; fi
           gh release download "$GITHUB_REF_NAME" --repo "${{ github.repository }}" --pattern '*.vsix'
           [ "$(ls *.vsix | wc -l)" = "4" ] || { echo "::error::Expected four .vsix on the release."; exit 1; }
           # --skip-duplicate makes a rerun publish only the platforms that are missing.
-          for f in *.vsix; do npx --yes @vscode/vsce@3 publish --packagePath "$f" --skip-duplicate --pat "$VSCE_PAT"; done
+          for f in *.vsix; do
+            if npx --yes @vscode/vsce@4 publish --packagePath "$f" --skip-duplicate --oidc; then continue; fi
+            [ -n "$VSCE_PAT" ] || { echo "::error::Trusted Publishing refused $f, and there's no VSCE_PAT to fall back to."; exit 1; }
+            echo "::warning::Trusted Publishing didn't work for $f; publishing it with VSCE_PAT, which stops working on 27 January 2027."
+            npx --yes @vscode/vsce@4 publish --packagePath "$f" --skip-duplicate --pat "$VSCE_PAT"
+          done
           # The Marketplace once said "Published" for all four on 0.1.0 and kept only one: check it lists every platform.
           for i in $(seq 1 30); do
             got=$(curl -s -X POST https://marketplace.visualstudio.com/_apis/public/gallery/extensionquery -H 'Content-Type: application/json' -H 'Accept: application/json;api-version=7.2-preview.1' \
@@ -272,3 +293,30 @@ jobs:
         run: gh release edit "${{ github.ref_name }}" --draft=false --repo "${{ github.repository }}"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # Points the Homebrew cask (Ashutosh-Vijay/homebrew-tap) at the new .dmg files. HOMEBREW_TAP_DEPLOY_KEY is the
+  # private half of a write deploy key on that repo only. Skipped while the secret is missing.
+  homebrew:
+    needs: publish
+    runs-on: ubuntu-latest
+    env:
+      TAP_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+    steps:
+      - name: Update the cask
+        if: env.TAP_KEY != '' && env.DESKTOP == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="${{ github.ref_name }}"
+          version="${tag#v}"
+          sha() { gh api "repos/${{ github.repository }}/releases/tags/$tag" --jq ".assets[] | select(.name == \"Design.Studio_${version}_$1.dmg\") | .digest" | sed 's/^sha256://'; }
+          arm=$(sha aarch64); intel=$(sha x64)
+          [ -n "$arm" ] && [ -n "$intel" ] || { echo "::error::The .dmg digests weren't found on the release."; exit 1; }
+          printf '%s\n' "$TAP_KEY" > "$RUNNER_TEMP/tap_key" && chmod 600 "$RUNNER_TEMP/tap_key"
+          export GIT_SSH_COMMAND="ssh -i $RUNNER_TEMP/tap_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+          git clone git@github.com:Ashutosh-Vijay/homebrew-tap.git tap
+          cd tap
+          sed -i -E "s/^  version \".*\"/  version \"$version\"/; s/(arm: +)\"[0-9a-f]{64}\"/\1\"$arm\"/; s/(intel: +)\"[0-9a-f]{64}\"/\1\"$intel\"/" Casks/design-studio.rb
+          git diff --stat
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -am "design-studio $version" || exit 0
+          git push

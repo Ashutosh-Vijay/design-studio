@@ -1,0 +1,154 @@
+name: Desktop check
+
+# Builds the desktop app on all four platforms and opens it there, without a release: the installers and a
+# screenshot of each are kept as artifacts for a week. Run by hand, before a release that ships the desktop app.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  NODE_OPTIONS: --max-old-space-size=4096
+  APPIMAGE_EXTRACT_AND_RUN: "1"
+  NO_STRIP: "true"
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-latest
+            target: x86_64-pc-windows-msvc
+            jdkArch: x64
+          - platform: macos-latest
+            target: aarch64-apple-darwin
+            jdkArch: aarch64
+          # Intel Macs: an x64 JDK through Rosetta on the Apple Silicon runner, so the JRE is x64.
+          - platform: macos-latest
+            target: x86_64-apple-darwin
+            jdkArch: x64
+          # The oldest supported Ubuntu on purpose: the AppImage needs the build machine's glibc or newer.
+          - platform: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            jdkArch: x64
+
+    runs-on: ${{ matrix.platform }}
+
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+
+      - name: Set up JDK 17 (for the AMF engine and its JRE)
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+          architecture: ${{ matrix.jdkArch }}
+          cache: maven
+
+      - name: Install Linux build deps
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+          sudo apt-get install -y libfuse2t64 || sudo apt-get install -y libfuse2 || true
+
+      - name: Build the AMF engine (amf-server.jar)
+        shell: bash
+        run: |
+          cd amf-server
+          mvn -B -q -DskipTests package
+          mkdir -p ../src-tauri/resources/amf-server
+          cp target/amf-server.jar ../src-tauri/resources/amf-server/
+
+      - name: Bundle a minimal JRE (jlink)
+        shell: bash
+        run: |
+          MODULES=$(jdeps --print-module-deps --ignore-missing-deps --multi-release 17 src-tauri/resources/amf-server/amf-server.jar 2>/dev/null || echo "java.base,java.desktop,java.management,java.naming,java.sql,jdk.unsupported")
+          # jdk.httpserver for the local mock, jdk.crypto.ec for HTTPS, jdk.zipfs for zip reads.
+          # jlink refuses a folder that exists, and git keeps this one (its .gitkeep): it goes first.
+          rm -rf src-tauri/resources/jre
+          jlink --add-modules "$MODULES,jdk.httpserver,jdk.crypto.ec,jdk.zipfs" --strip-debug --no-man-pages --no-header-files --compress=2 --output src-tauri/resources/jre
+          echo "Bundled JRE: $(du -sh src-tauri/resources/jre | cut -f1)"
+
+      - name: Bake in the sign-in clients (clients.json)
+        shell: bash
+        run: |
+          # The public per-region Connected Apps, so a fresh install signs in even if GitHub is unreachable
+          # at first start. The repo only keeps an empty copy.
+          curl -fsSL --retry 6 --retry-all-errors --retry-delay 10 https://raw.githubusercontent.com/Ashutosh-Vijay/design-studio-auth/main/clients.json -o src-tauri/clients.json
+          node -e "const c=require('./src-tauri/clients.json'); if(!c.regions) process.exit(1); console.log('regions:', Object.keys(c.regions).join(', '))"
+
+      - name: Build the app
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          LD_LIBRARY_PATH: ${{ runner.os == 'Linux' && format('{0}/src-tauri/resources/jre/lib:{0}/src-tauri/resources/jre/lib/server', github.workspace) || '' }}
+        run: npx tauri build --target ${{ matrix.target }}
+
+      - name: Verify the macOS app's signature
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          app=$(find src-tauri/target/${{ matrix.target }}/release/bundle/macos -maxdepth 1 -name '*.app' | head -1)
+          codesign --verify --deep --strict --verbose=2 "$app"
+
+      # Opens it, waits for the AMF engine, and takes a picture: the app and its own Java must both be running.
+      - name: Open it (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          app=$(find src-tauri/target/${{ matrix.target }}/release/bundle/macos -maxdepth 1 -name '*.app' | head -1)
+          open "$app"; sleep 45; screencapture -x shot.png || true
+          pgrep -fl "Design Studio.app/Contents/MacOS"; pgrep -fl "Design Studio.app/.*/jre/bin/java"
+      - name: Open it (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get install -y xvfb imagemagick
+          f=$(find src-tauri/target/${{ matrix.target }}/release/bundle/appimage -name '*.AppImage' | head -1); chmod +x "$f"
+          Xvfb :99 -screen 0 1600x1000x24 & sleep 2
+          DISPLAY=:99 WEBKIT_DISABLE_COMPOSITING_MODE=1 "$f" > app.log 2>&1 & sleep 45
+          DISPLAY=:99 import -window root shot.png || true; tail -20 app.log
+          pgrep -fl "jre/bin/java"
+      - name: Install and open it (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Recurse -Filter "*_x64-setup.exe" src-tauri/target | Select-Object -First 1
+          Start-Process $exe.FullName -ArgumentList '/S' -Wait
+          $app = "$env:LOCALAPPDATA\Design Studio\Design Studio.exe"
+          if (-not (Test-Path $app)) { throw "It didn't install to $app" }
+          Start-Process $app; Start-Sleep 45
+          Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $img = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($img).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $img.Save("$pwd\shot.png")
+          Get-Process 'Design Studio' -ErrorAction Stop | Out-String
+          if (-not (Get-CimInstance Win32_Process -Filter "Name='java.exe'" | Where-Object ExecutablePath -like '*Design Studio*')) { throw "Its Java isn't running" }
+
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: desktop-${{ matrix.target }}
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            shot.png
+            app.log
+            src-tauri/target/${{ matrix.target }}/release/bundle/**/*.dmg
+            src-tauri/target/${{ matrix.target }}/release/bundle/**/*-setup.exe
+            src-tauri/target/${{ matrix.target }}/release/bundle/**/*.AppImage
+            src-tauri/target/${{ matrix.target }}/release/bundle/**/*.deb

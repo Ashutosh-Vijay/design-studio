@@ -45,6 +45,10 @@
       "resources/amf-server/**/*",
       "resources/jre/**/*"
     ],
+    "macOS": {
+      "signingIdentity": "-",
+      "hardenedRuntime": false
+    },
     "windows": {
       "nsis": {
         "installerIcon": "icons/icon.ico",
