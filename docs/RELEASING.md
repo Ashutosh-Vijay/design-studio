@@ -59,6 +59,14 @@ cd vscode-extension && npm run compile && npm run verify
 - Secrets: `TAURI_SIGNING_PRIVATE_KEY` and its password are set; `VSCE_PAT` (Marketplace publisher `ashutosh-vijay`) is the developer's to add.
 - The Connected Apps: a trial org that expires soon breaks every sign-in through it. Check the dates and rotate first (`scripts/rotate-org.mjs`) if one is close.
 
+**Before the first release with the desktop app** (`DESKTOP: "true"`):
+
+- Run the **Desktop check** workflow by hand (`gh workflow run desktop-check.yml`): it builds and opens the app on Windows, both Macs and Linux, and keeps the installers and a screenshot of each for a week.
+- **Homebrew:** a write deploy key on `homebrew-tap`, its private half as the secret `HOMEBREW_TAP_DEPLOY_KEY`. The release then puts `packaging/design-studio.rb` in the tap with the version and digests. The Mac app is ad-hoc signed, not notarized; the cask clears the quarantine flag.
+- **Microsoft Store:** reserve the name in Partner Center, put its Identity Name in `packaging/msix/Package.appxmanifest`, submit the first package by hand (from the Microsoft Store workflow, run by hand), then set the variable `STORE_PRODUCT_ID` and the secrets `AZURE_AD_TENANT_ID`, `SELLER_ID`, `AZURE_AD_APPLICATION_CLIENT_ID` and `AZURE_AD_APPLICATION_SECRET`. The listing text is `packaging/msix/listing.json`.
+
+**Marketplace publishing:** Trusted Publishing, a policy on the publisher's page (owner `Ashutosh-Vijay`, repository `design-studio`, workflow `release.yml`, no environment). `VSCE_PAT` is only the fallback and stops working on 27 January 2027: remove it once a release has published without it.
+
 ## 7. Commit, tag, push
 
 ```bash
@@ -69,7 +77,7 @@ git commit -am "Release vX.Y.Z"
 git tag -a vX.Y.Z -m "Design Studio X.Y.Z" && git push origin main vX.Y.Z
 ```
 
-The build takes about 20 minutes. A platform that fails (Maven Central sometimes answers 429 to GitHub's runners) leaves the release as a draft with the others' files: `gh run rerun <id> --failed`, and the publish job releases it.
+The build takes about 20 minutes. A platform that fails (Maven Central sometimes answers 429 to GitHub's runners, and Mac machines can be short: "not acquired by Runner") leaves the release as a draft with the others' files: `gh run rerun <id> --failed`, and the publish job releases it.
 
 ## 8. After
 
