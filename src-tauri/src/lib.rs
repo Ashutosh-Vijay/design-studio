@@ -441,7 +441,7 @@ fn new_window(app: &tauri::AppHandle, root: Option<String>) -> Result<(), String
   // A Mac keeps its native title bar under our header, with the real traffic lights (as tauri.macos.conf.json
   // does for the first window); elsewhere the app draws its own buttons.
   #[cfg(target_os = "macos")]
-  let b = b.decorations(true).title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true).traffic_light_position(tauri::LogicalPosition::new(16.0, 16.0));
+  let b = b.decorations(true).title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true).traffic_light_position(tauri::LogicalPosition::new(16.0, 20.0));
   #[cfg(not(target_os = "macos"))]
   let b = b.decorations(false);
   b.build().map_err(|e| format!("Couldn't open a new window: {e}"))?;
