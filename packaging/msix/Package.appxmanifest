@@ -2,8 +2,8 @@
 
 <!--
   The Microsoft Store build of Design Studio, packed by .github/workflows/store.yml. Microsoft signs it, so there's
-  no SmartScreen prompt. The Store name is API Design Studio, only here:
-  its rules say no trademarked names, so MuleSoft stays in the description. Identity Name comes from Partner Center once the app's name is reserved there (Product
+  no SmartScreen prompt. If the Store refuses the name
+  (its rules say no trademarked names), reserve API Design Studio for the same product and use it here. Identity Name comes from Partner Center once the app's name is reserved there (Product
   identity): it must match exactly. Publisher is the developer's own Store account. The workflow fills in Version.
 -->
 <Package
@@ -12,10 +12,10 @@
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
   IgnorableNamespaces="uap rescap">
 
-  <Identity Name="AshutoshVijay.APIDesignStudio" Publisher="CN=C350977C-C8E1-4F02-9374-0394BA122B4A" Version="0.0.0.0" />
+  <Identity Name="AshutoshVijay.DesignStudioforMuleSoft" Publisher="CN=C350977C-C8E1-4F02-9374-0394BA122B4A" Version="0.0.0.0" />
 
   <Properties>
-    <DisplayName>API Design Studio</DisplayName>
+    <DisplayName>Design Studio for MuleSoft</DisplayName>
     <PublisherDisplayName>Ashutosh Vijay</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
@@ -30,7 +30,7 @@
 
   <Applications>
     <Application Id="designStudio" Executable="Design Studio.exe" EntryPoint="Windows.FullTrustApplication">
-      <uap:VisualElements DisplayName="API Design Studio" Description="Design RAML, OpenAPI and AsyncAPI specs with live validation"
+      <uap:VisualElements DisplayName="Design Studio for MuleSoft" Description="Design RAML, OpenAPI and AsyncAPI specs with live validation"
         BackgroundColor="transparent" Square150x150Logo="Assets\MedTile.png" Square44x44Logo="Assets\AppList.png">
         <uap:DefaultTile Wide310x150Logo="Assets\WideTile.png" />
       </uap:VisualElements>
