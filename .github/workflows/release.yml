@@ -24,7 +24,8 @@ env:
 
 jobs:
   # Run by hand from a branch, this workflow only asks the Marketplace for a publishing credential (Trusted
-  # Publishing) and throws it away: proof that the next release can publish. Nothing is built or published.
+  # Publishing) and throws it away, and tries the Homebrew key without pushing: proof that the next release can
+  # publish. Nothing is built or published.
   can-publish:
     if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch'
     runs-on: ubuntu-latest
@@ -37,6 +38,14 @@ jobs:
       - run: |
           npm install --no-save --silent @vscode/vsce@4
           node -e "require('./node_modules/@vscode/vsce/out/oidc').getOIDCCredential('ashutosh-vijay').then((c) => { console.log('::add-mask::' + c); console.log('The Marketplace gave this workflow a publishing credential.'); }, (e) => { console.log('::error::' + e.message); process.exit(1); })"
+      - name: The Homebrew key can write to the tap (a dry run)
+        env:
+          TAP_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+        run: |
+          printf '%s\n' "$TAP_KEY" > "$RUNNER_TEMP/tap_key" && chmod 600 "$RUNNER_TEMP/tap_key"
+          export GIT_SSH_COMMAND="ssh -i $RUNNER_TEMP/tap_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+          git clone -q git@github.com:Ashutosh-Vijay/homebrew-tap.git tap && cd tap
+          git push --dry-run origin HEAD:refs/heads/key-check
 
   prepare:
     if: github.ref_type == 'tag'
