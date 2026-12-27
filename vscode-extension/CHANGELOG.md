@@ -4,6 +4,15 @@ New work collects under Unreleased and moves into a version when it ships. The s
 
 ## Unreleased
 
+## 0.1.5 (December 2026): every environment on one grid
+
+- **Environments** (Dashboard, instead of Deployments): your APIs down the side, your environments across the top, and in each box whether the app is running and which version API Manager has. Filter to what's stopped, what runs without being in API Manager, or what's in API Manager with no app there. Click an API for its app, Mule version and API Manager instance in every environment.
+- **Who has access**: the same grid by client app, showing who has a contract on each API in each environment, and where one is missing. An API's panel lists who uses it. It needs the View Contracts permission, and it only reads: contracts are still made in Exchange.
+- Both views export to CSV. Contracts are read in the background while the Dashboard is open, so they're usually there when you look.
+- APIs are grouped into Experience, Process and System from their Exchange tags or their names; change an API's layer in its panel if it landed in the wrong one.
+- **Tab** after a dash, or after any text, adds a space there instead of moving the whole line. **Enter** after a plain list value, like one in an enum, lines up for the next dash.
+- Fixed: signing in from the Dashboard opened the Design Center project list on top of it.
+
 ## 0.1.4 (December 2026): the Upgrade check
 
 - **Upgrade check** (Dashboard): moving Mule apps to a new runtime, like 4.4 to 4.9? Scan a folder for every pom.xml at any depth (it asks first and stops the moment you cancel), add pom files, or search a connector by name. Each connector and module shows whether your version runs on the target runtime and its Java (Mule 4.9 runs on Java 17 only), and the lowest and newest versions that do, by connector or by app, with Copy as table.

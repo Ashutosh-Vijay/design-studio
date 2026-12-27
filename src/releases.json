@@ -1,5 +1,34 @@
 [
   {
+    "version": "0.1.5",
+    "date": "December 2026",
+    "headline": "Every API in every environment, on one grid",
+    "highlights": [
+      {
+        "title": "Environments",
+        "tag": "NEW",
+        "desc": "The Dashboard's Deployments tab is now Environments: your APIs down the side, your environments across the top, and in each box whether the app is running and which version API Manager has. Filter to what's stopped, what runs without being in API Manager, or what's in API Manager with no app there, and click an API for its details in every environment."
+      },
+      {
+        "title": "Who has access",
+        "tag": "NEW",
+        "desc": "The same grid by client app: who has a contract on each API in each environment, and where one is missing. An API's own panel lists who uses it, so you know who to tell before you change it. Both views export to CSV. It only reads: contracts are still made in Exchange."
+      },
+      {
+        "title": "Grouped by layer",
+        "desc": "APIs are grouped into Experience, Process and System from their Exchange tags or their names. If one lands in the wrong group, pick another in its panel."
+      },
+      {
+        "title": "Lists are easier to type",
+        "desc": "Tab after a dash, or after any text, now adds a space there instead of moving the whole line. Enter after a plain list value, like one in an enum, lines up for the next dash."
+      },
+      {
+        "title": "Fixes",
+        "desc": "Signing in from the Dashboard no longer opens the Design Center project list on top of it."
+      }
+    ]
+  },
+  {
     "version": "0.1.4",
     "date": "December 2026",
     "headline": "The Upgrade check: are your Mule apps ready for a new runtime?",
